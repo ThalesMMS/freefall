@@ -1874,6 +1874,8 @@ def cmd_serve(args):
 
 
 def cmd_test_connection(args):
+    import asyncio
+
     from .connection_test import probe
 
     print(asyncio.run(probe(args.service, args.model)))

@@ -69,7 +69,8 @@ async def probe(service: str, model: str) -> str:
     """Emit only fixed status codes and elapsed time. Never echo a remote body or an exception."""
     start = time.monotonic()
     try:
-        status = await asyncio.wait_for(_check(service, model), timeout=30)
+        async with asyncio.timeout(30):
+            status = await _check(service, model)
         if status == "ok":
             return f"ok {round((time.monotonic() - start) * 1000)}"
         return status

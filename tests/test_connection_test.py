@@ -87,3 +87,17 @@ def test_role_only_event_does_not_hide_a_stream_error(run_probe):
         )
 
     assert run_probe("llm", reply) == "invalid"
+
+
+def test_cli_works_without_global_asyncio(monkeypatch, capsys):
+    from freefall import cli
+
+    async def probe(service, model):
+        assert (service, model) == ("stt", "voice")
+        return "ok 42"
+
+    monkeypatch.delattr(cli, "asyncio", raising=False)
+    monkeypatch.setattr(connection_test, "probe", probe)
+    args = cli.build_parser().parse_args(["test-connection", "stt", "--model=voice"])
+    args.func(args)
+    assert capsys.readouterr().out == "ok 42\n"

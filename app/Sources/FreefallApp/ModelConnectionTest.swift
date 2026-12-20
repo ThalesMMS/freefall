@@ -40,18 +40,20 @@ import FreefallCore
 
     @Published private(set) var status = Status.idle
     private let tool: ([String]) throws -> BrainLaunch.Command
-    private var process: Process?
+    private let timeout: TimeInterval
+    private var helper: Progress?
     private var launch: Task<Void, Never>?
 
-    init(tool: @escaping ([String]) throws -> BrainLaunch.Command = BrainProcess.tool) {
+    init(timeout: TimeInterval = 30, tool: @escaping ([String]) throws -> BrainLaunch.Command = BrainProcess.tool) {
+        self.timeout = timeout
         self.tool = tool
     }
 
     func reset() {
         launch?.cancel()
         launch = nil
-        if let process, process.isRunning { process.terminate() }
-        process = nil
+        helper?.cancel()
+        helper = nil
         status = .idle
     }
 
@@ -77,30 +79,31 @@ import FreefallCore
     private func run(_ server: CustomServer, token: String) {
         do {
             let cmd = try tool(["test-connection", server.service.rawValue.lowercased(), "--model=" + server.model])
-            let p = Process(), output = Pipe()
-            p.executableURL = URL(fileURLWithPath: cmd.executable)
-            p.arguments = cmd.arguments
-            var env = ProcessInfo.processInfo.environment
-            for service in CustomServer.Service.allCases { env.removeValue(forKey: service.key) }
-            env.merge(server.environment) { _, value in value }
-            if !token.isEmpty { env[server.service.key] = token }
-            p.environment = env
-            p.standardInput = FileHandle.nullDevice
-            p.standardError = FileHandle.nullDevice
-            p.standardOutput = output
-            p.terminationHandler = { [weak self] finished in
-                let data = output.fileHandleForReading.readDataToEndOfFile()
-                let line = finished.terminationStatus == 0 ? String(decoding: data, as: UTF8.self) : ""
-                Task { @MainActor in
-                    guard let self, self.process === finished else { return }
-                    self.process = nil
-                    self.status = .parse(line)
+            let keys = token.isEmpty ? [:] : [server.service.key: token]
+            let env = BrainLaunch.childEnvironment(base: ProcessInfo.processInfo.environment,
+                                                   keys: keys, settings: server.environment)
+            let run = Progress(totalUnitCount: 1)
+            helper = run
+            // Bound Python startup, imports, the request and shutdown together.
+            // CLIProbe also stops descendants when uv launches the interpreter.
+            DispatchQueue.global(qos: .userInitiated).async { [weak self, timeout] in
+                var started = false
+                let result = CLIProbe.run(cmd.executable, cmd.arguments, environment: env,
+                                          directory: NSHomeDirectory(), timeout: timeout, limit: 256,
+                                          includeStderr: false, cancellation: run,
+                                          onStart: { _ in started = true })
+                guard !run.isCancelled else { return }
+                DispatchQueue.main.async { [weak self, started] in
+                    guard let self, self.helper === run else { return }
+                    self.helper = nil
+                    if let result {
+                        self.status = .parse(result.exitCode == 0 ? result.output : "")
+                    } else {
+                        self.status = started ? .parse("timeout") : .failure("Could not start test")
+                    }
                 }
             }
-            process = p
-            try p.run()
         } catch {
-            process = nil
             status = .failure("Could not start test")
         }
     }
