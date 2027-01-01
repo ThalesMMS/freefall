@@ -7,6 +7,7 @@ import httpx
 
 from freefall.decide.base import Question
 from freefall.decide.jev import JevDecider
+from freefall.decide.nemotron import NemotronDecider
 from freefall.decide.openai_decisions import OpenAIDecisions
 from freefall.decide.structured import StructuredDecider
 from freefall.providers.base import Frame, Message, ProviderError, ToolSpec
@@ -24,10 +25,13 @@ QUESTIONS = [
 @contextmanager
 def mock_http(handler):
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    # Decisions uses the pooled client from providers._http; Jev opens its own.
+    # Every adapter here takes the pooled client from providers._http.
     with (
         patch("httpx.AsyncClient", return_value=client),
+        patch("freefall.providers._http.client", return_value=client),
         patch("freefall.decide.openai_decisions.client", return_value=client),
+        patch("freefall.decide.nemotron.client", return_value=client),
+        patch("freefall.decide.jev.client", return_value=client),
     ):
         yield client
 
@@ -74,6 +78,7 @@ class AdapterTests(IsolatedAsyncioTestCase):
 
     async def test_jev(self):
         def handle(request):
+            self.assertEqual(request.headers.get("typesafe-danger-zone-images"), "true")
             body = json.loads(request.content)
             self.assertEqual(body["questions"]["done"]["type"], "noul")
             self.assertEqual(body["assets"][body["state"]["frames"][0]]["data_base64"], "YWJj")
@@ -83,10 +88,65 @@ class AdapterTests(IsolatedAsyncioTestCase):
             result = await JevDecider(api_key="test").decide(QUESTIONS[:1], images=[FRAME])
         self.assertEqual(result[0].probability, 0.9)
 
+    async def test_nemotron(self):
+        def handle(request):
+            self.assertEqual(str(request.url), "http://127.0.0.1:8000/v1/systemone")
+            self.assertNotIn("authorization", request.headers)
+            body = json.loads(request.content)
+            self.assertEqual(body["model"], "nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4")
+            self.assertNotIn("assets", body)
+            self.assertEqual(body["state"], {"text": "hi", "context": {}})
+            self.assertEqual(body["questions"]["target"]["criteria"], {"a": "a", "b": "b"})
+            self.assertEqual(len(body["questions"]["risk"]["criteria"]), 3)
+            # A vLLM reply: noul also carries yes/no probabilities, score its legend.
+            return httpx.Response(
+                200,
+                json={
+                    "answers": {
+                        "done": {"type": "noul", "noul": 0.9, "probabilities": {"yes": 0.9, "no": 0.1}},
+                        "target": {"type": "choice", "choice": "b", "probabilities": {"a": 0.2, "b": 0.8}},
+                        "risk": {"type": "score", "score": 0.4, "legend": {"0": "x"}, "confidence": 0.7},
+                    }
+                },
+            )
+
+        with mock_http(handle):
+            result = await NemotronDecider().decide(QUESTIONS, text="hi", images=[FRAME])
+        self.assertEqual((result[0].probability, result[1].choice, result[2].score), (0.9, "b", 0.4))
+        self.assertEqual(result[0].backend, "nemotron:nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4")
+
+    async def test_nemotron_refuses_a_screenshot_alone(self):
+        with self.assertRaises(ValueError):
+            await NemotronDecider().decide(QUESTIONS[:1], images=[FRAME])
+
+    def test_nemotron_spec_needs_no_key(self):
+        from freefall.cli import _key_vendor
+        from freefall.config import Config
+        from freefall.decide import get_decider
+
+        with patch.dict("os.environ", {"FREEFALL_NEMOTRON_BASE_URL": "http://127.0.0.1:18004/v1"}):
+            d = get_decider("nemotron", Config())
+        self.assertEqual(
+            (d.model, d.base_url), ("nvidia/NVIDIA-Nemotron-3.5-Decision-8B-NVFP4", "http://127.0.0.1:18004/v1")
+        )
+        self.assertIsNone(_key_vendor("nemotron"))
+
+    async def test_jev_text_only_omits_image_header(self):
+        def handle(request):
+            self.assertNotIn("typesafe-danger-zone-images", request.headers)
+            body = json.loads(request.content)
+            self.assertNotIn("assets", body)
+            return httpx.Response(200, json={"answers": {"done": {"type": "noul", "noul": 0.4}}})
+
+        with mock_http(handle):
+            result = await JevDecider(api_key="test").decide(QUESTIONS[:1], text="hi")
+        self.assertEqual(result[0].probability, 0.4)
+
     async def test_jev_openrouter(self):
         def handle(request):
             self.assertEqual(str(request.url), "https://openrouter.ai/api/v1/decisions")
             self.assertEqual(request.headers["authorization"], "Bearer or-test")
+            self.assertNotIn("typesafe-danger-zone-images", request.headers)
             body = json.loads(request.content)
             self.assertEqual(body["model"], "typesafe/jev-1.14")
             self.assertNotIn("assets", body)
@@ -146,6 +206,10 @@ class AdapterTests(IsolatedAsyncioTestCase):
             with mock_http(lambda _, row=row: httpx.Response(200, json={"answers": [{"name": "done", **row}]})):
                 with self.assertRaises(ValueError):
                     await OpenAIDecisions(api_key="test").decide(QUESTIONS[:1], text="test")
+        for body in ([], {"unexpected": True}):
+            with mock_http(lambda _, body=body: httpx.Response(200, json=body)):
+                with self.assertRaises(ValueError):
+                    await OpenAIDecisions(api_key="test").decide(QUESTIONS[:1], text="test")
 
     async def test_responses_incremental(self):
         class Stream(httpx.AsyncByteStream):
@@ -168,6 +232,43 @@ class AdapterTests(IsolatedAsyncioTestCase):
             self.assertEqual(await anext(stream), "one")
             with self.assertRaises(RuntimeError):
                 await anext(stream)
+
+    async def test_responses_messages_do_not_run_together(self):
+        """A commentary message, then the message with the commands: the first
+        command starts on a line of its own. Deltas of one message stay joined,
+        as do deltas from a server that does not say which message they are in."""
+
+        def reply(*deltas):
+            events = [{"type": "response.output_text.delta", **d} for d in deltas]
+            events.append({"type": "response.completed", "response": {}})
+            return "".join(f"data: {json.dumps(e)}\n\n" for e in events)
+
+        def message(n, *texts):
+            return [{"item_id": f"msg_{n}", "output_index": n, "content_index": 0, "delta": t} for t in texts]
+
+        commands = message(1, "press cmd", '+t\ntype "hello"')
+        for deltas, expected in (
+            (message(0, "Opening ", "a tab.") + commands, 'Opening a tab.\npress cmd+t\ntype "hello"'),
+            (message(0, "Opening a tab.\n") + commands, 'Opening a tab.\npress cmd+t\ntype "hello"'),
+            (message(0, "") + commands, 'press cmd+t\ntype "hello"'),
+            ([{"delta": "press cmd"}, {"delta": "+t"}], "press cmd+t"),
+            # No output_index: the item_id tells the messages apart.
+            ([{"item_id": "a", "delta": "Hi."}, {"item_id": "b", "delta": "wait 1"}], "Hi.\nwait 1"),
+            # A compatible server that changes or drops item_id within one message.
+            (
+                [
+                    {"item_id": i, "output_index": 0, "delta": t}
+                    for i, t in (("x", "press"), ("y", " cmd"), (None, "+t"))
+                ],
+                "press cmd+t",
+            ),
+        ):
+            with self.subTest(expected=expected, first=deltas[0]):
+                body = reply(*deltas)
+                headers = {"content-type": "text/event-stream"}
+                with mock_http(lambda _, body=body, headers=headers: httpx.Response(200, text=body, headers=headers)):
+                    stream = OpenAIResponses(api_key="test").stream([Message("user", "Hi")])
+                    self.assertEqual("".join([d async for d in stream]), expected)
 
     async def test_realtime(self):
         async def audio():

@@ -9,6 +9,9 @@
 //! and counts as the user's, which is the safe side. Background mode posts
 //! window messages that never pass through these hooks.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+
 use freefall_client_core::safety::{UserEvent, UserEventKind};
 
 pub const WM_KEYDOWN: u32 = 0x0100;
@@ -46,6 +49,47 @@ pub fn pumped(get_message: i32) -> Pumped {
     }
 }
 
+/// Whether a message-loop exit lost the hooks unexpectedly: `GetMessageW`
+/// failed (-1), or `WM_QUIT` arrived when shutdown was not requested.
+pub fn loop_lost(pumped: Pumped, stopping: bool) -> bool {
+    match pumped {
+        Pumped::Message => false,
+        Pumped::Quit => !stopping,
+        Pumped::Failed => true,
+    }
+}
+
+/// Request shutdown even if the queue cannot accept WM_QUIT. The worker
+/// also checks `stopping` on timer ticks. Keep the wait bounded in case a
+/// callback stalls, and only clear the fail-safe after the worker exits.
+pub fn shutdown_monitor(
+    handle: Option<JoinHandle<()>>,
+    stopping: &AtomicBool,
+    active_lost: &AtomicBool,
+    post_quit: impl FnOnce() -> bool,
+) -> bool {
+    use std::time::{Duration, Instant};
+
+    stopping.store(true, Ordering::SeqCst);
+    let Some(handle) = handle else {
+        return false;
+    };
+    if !handle.is_finished() && !post_quit() {
+        active_lost.store(true, Ordering::SeqCst);
+    }
+    let start = Instant::now();
+    while !handle.is_finished() {
+        if start.elapsed() >= Duration::from_secs(1) || handle.thread().id() == std::thread::current().id() {
+            active_lost.store(true, Ordering::SeqCst);
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let _ = handle.join();
+    active_lost.store(false, Ordering::SeqCst);
+    true
+}
+
 /// When the hook thread dies, Esc twice can no longer be seen: the session
 /// stops as if the user pressed it (fail-safe), and the run ends.
 pub fn hooks_lost(t: f64) -> [UserEvent; 2] {
@@ -55,6 +99,17 @@ pub fn hooks_lost(t: f64) -> [UserEvent; 2] {
         t,
     };
     [esc(t), esc(t + 0.01)]
+}
+
+/// Input that stops a typed line in drive mode: a key or button press or a
+/// scroll by the user, not the agent's own tagged input. Releases and plain
+/// pointer moves do not count.
+pub fn counts_as_user_input(e: &UserEvent) -> bool {
+    e.tag != freefall_client_core::safety::EVENT_TAG
+        && matches!(
+            e.kind,
+            UserEventKind::KeyDown { .. } | UserEventKind::MouseDown | UserEventKind::Scroll
+        )
 }
 
 /// KBDLLHOOKSTRUCT fields to an event. `extra` is dwExtraInfo.
@@ -114,9 +169,88 @@ mod tests {
         assert_eq!(pumped(1), Pumped::Message);
         assert_eq!(pumped(0), Pumped::Quit);
         assert_eq!(pumped(-1), Pumped::Failed, "-1 is an error, not a message");
+        assert!(!loop_lost(Pumped::Message, false));
+        assert!(!loop_lost(Pumped::Quit, true), "requested shutdown is normal");
+        assert!(loop_lost(Pumped::Quit, false), "unexpected WM_QUIT loses the hooks");
+        assert!(loop_lost(Pumped::Failed, false));
+        assert!(loop_lost(Pumped::Failed, true));
         let mut a = InputArbiter::new();
         let d: Vec<Decision> = hooks_lost(5.0).into_iter().map(|e| a.observe(e, false)).collect();
         assert_eq!(d.last(), Some(&Decision::KillAll), "losing the hooks stops the session");
+    }
+
+    #[test]
+    fn shutdown_finishes_when_posting_quit_fails() {
+        use std::sync::Arc;
+        use std::sync::mpsc::channel;
+        use std::time::{Duration, Instant};
+
+        // Model the timer wake with no quit message. Cleanup must happen
+        // before shutdown returns, without any help from the caller.
+        let stopping = Arc::new(AtomicBool::new(false));
+        let worker_stop = stopping.clone();
+        let (clean_tx, clean_rx) = channel();
+        let (tick_tx, tick_rx) = channel();
+        let handle = std::thread::spawn(move || {
+            tick_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert!(worker_stop.load(Ordering::SeqCst));
+            clean_tx.send(()).unwrap();
+        });
+        let active_lost = AtomicBool::new(false);
+        assert!(shutdown_monitor(Some(handle), &stopping, &active_lost, || {
+            tick_tx.send(()).unwrap();
+            false
+        }));
+        clean_rx.try_recv().expect("worker did not clean up");
+        assert!(!active_lost.load(Ordering::SeqCst));
+
+        // Already-exited thread + failed quit post: still join and clear active_lost.
+        let finished = std::thread::spawn(|| {});
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !finished.is_finished() {
+            assert!(Instant::now() < deadline, "dummy thread did not finish");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let stopping = AtomicBool::new(false);
+        let active_lost = AtomicBool::new(true);
+        assert!(shutdown_monitor(Some(finished), &stopping, &active_lost, || false));
+        assert!(stopping.load(Ordering::SeqCst));
+        assert!(!active_lost.load(Ordering::SeqCst));
+
+        // Normal shutdown: successful quit post joins and clears active_lost.
+        let (quit_tx, quit_rx) = channel();
+        let live = std::thread::spawn(move || {
+            let _ = quit_rx.recv();
+        });
+        let stopping = AtomicBool::new(false);
+        let active_lost = AtomicBool::new(true);
+        assert!(shutdown_monitor(Some(live), &stopping, &active_lost, || {
+            quit_tx.send(()).is_ok()
+        }));
+        assert!(stopping.load(Ordering::SeqCst));
+        assert!(!active_lost.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn stalled_worker_does_not_block_shutdown_forever() {
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+
+        let (release_tx, release_rx) = channel();
+        let (done_tx, done_rx) = channel();
+        let handle = std::thread::spawn(move || {
+            let _ = release_rx.recv();
+        });
+        let waiter = std::thread::spawn(move || {
+            let stopping = AtomicBool::new(false);
+            let active_lost = AtomicBool::new(false);
+            let joined = shutdown_monitor(Some(handle), &stopping, &active_lost, || false);
+            done_tx.send((joined, active_lost.load(Ordering::SeqCst))).unwrap();
+        });
+        let result = done_rx.recv_timeout(Duration::from_secs(4));
+        let _ = release_tx.send(());
+        assert_eq!(result.expect("shutdown hung"), (false, true));
+        waiter.join().unwrap();
     }
 
     #[test]
@@ -137,5 +271,21 @@ mod tests {
         assert_eq!(mouse(WM_MOUSEHWHEEL, 0, 0.0).unwrap().kind, UserEventKind::Scroll);
         assert!(mouse(0x0999, 0, 0.0).is_none());
         assert!(keyboard(0x0999, VK_ESCAPE, 0, 0.0).is_none());
+    }
+
+    #[test]
+    fn only_the_users_presses_and_scrolls_stop_a_typed_line() {
+        let user = |e: Option<UserEvent>| counts_as_user_input(&e.unwrap());
+        assert!(user(keyboard(WM_KEYDOWN, VK_ESCAPE, 0, 0.0)));
+        assert!(user(keyboard(WM_SYSKEYDOWN, 0x12, 0, 0.0)));
+        assert!(user(mouse(WM_RBUTTONDOWN, 0, 0.0)));
+        assert!(user(mouse(WM_MOUSEWHEEL, 0, 0.0)));
+        // The agent's own typing is tagged and never stops itself.
+        assert!(!user(keyboard(WM_KEYDOWN, 0x41, EXTRA_INFO, 0.0)));
+        assert!(!user(mouse(WM_LBUTTONDOWN, EXTRA_INFO, 0.0)));
+        // Releases and a bumped mouse do not count.
+        assert!(!user(keyboard(WM_KEYUP, 0x10, 0, 0.0)));
+        assert!(!user(mouse(WM_LBUTTONUP, 0, 0.0)));
+        assert!(!user(mouse(WM_MOUSEMOVE, 0, 0.0)));
     }
 }

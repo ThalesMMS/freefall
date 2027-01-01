@@ -9,6 +9,7 @@ read-only, never-approve, ephemeral, with exactly one dynamic tool.
 Environment:
   CODEX_STUB_LOG    JSONL file: argv and every message received
   CODEX_STUB_LINES  JSON list of turns, each a list of command lines (the last repeats)
+  CODEX_STUB_START_MS  milliseconds app-server waits before it answers (a cold start)
   CODEX_STUB_MODE   lines (default) | text | shell | hang | signed-out | api-key | no-shell-feature |
                     mcp-list-fails | mcp-list-garbage | mcp-still-on | mcp-status-unsupported
 """
@@ -16,8 +17,10 @@ Environment:
 import json
 import os
 import sys
+import time
 
 MODE = os.environ.get("CODEX_STUB_MODE", "lines")
+START_MS = float(os.environ.get("CODEX_STUB_START_MS") or 0)  # app-server start-up time
 LOG = os.environ.get("CODEX_STUB_LOG")
 TURNS = json.loads(os.environ.get("CODEX_STUB_LINES") or "null") or [["press cmd+t", 'done "opened a new Safari tab"']]
 FEATURES = [
@@ -78,6 +81,9 @@ def cli():
     args = sys.argv[1:]
     log({"argv": args, "cwd": os.getcwd(), "env": sorted(os.environ), "path": os.environ.get("PATH", "")})
     top_disabled, args = split_flags(args)
+    if args == ["--version"]:  # find_codex checks a found Codex runs (public #2124)
+        print("codex-cli 0.0.0-stub")
+        return 0
     if args[:2] == ["features", "list"]:
         for f in FEATURES:
             if MODE == "no-shell-feature" and f == "shell_tool":
@@ -100,6 +106,8 @@ def cli():
         print(json.dumps(servers(top_disabled)))
         return 0
     if args and args[0] == "app-server":
+        if START_MS:
+            time.sleep(START_MS / 1000)  # a cold start, for warm-up tests and the speed bench
         if "shell_tool" not in [args[i + 1] for i, a in enumerate(args[:-1]) if a == "--disable"]:
             print("stub: refusing to start without --disable shell_tool", file=sys.stderr)
             return 3

@@ -18,10 +18,9 @@ import json
 from typing import Any, AsyncIterator, Sequence
 
 from ..commands import quote
-from ..redact import redact
 from ._http import sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
-from .openai_compatible import OpenAICompatibleProvider
+from .openai_compatible import OpenAICompatibleProvider, stream_error_text
 
 BASE_URL = "https://ai-gateway.vercel.sh/v1"
 KEY_ENV = "AI_GATEWAY_API_KEY"
@@ -104,11 +103,10 @@ class VercelProvider(OpenAICompatibleProvider):
             payload=self.request(messages, images, tools, max_tokens),
             timing=self.timing,
             base_url=self.base_url,
+            model_spec=self.name,
         ):
             if "error" in ev:
-                err = ev["error"]
-                msg = err.get("message", "") if isinstance(err, dict) else str(err)
-                raise ProviderError(f"vercel error: {redact(msg)[:200]}")
+                raise ProviderError(f"vercel error: {stream_error_text(ev['error'])}")
             for choice in ev.get("choices") or []:
                 delta = choice.get("delta") or {}
                 text = delta.get("content")
@@ -120,10 +118,18 @@ class VercelProvider(OpenAICompatibleProvider):
                     fn = tc.get("function") or {}
                     slot["name"] += fn.get("name") or ""
                     slot["arguments"] += fn.get("arguments") or ""
+                if choice.get("finish_reason") == "length":
+                    self.timing.truncated = True
             usage = ev.get("usage")
             if usage:
                 self.timing.input_tokens = usage.get("prompt_tokens")
                 self.timing.output_tokens = usage.get("completion_tokens")
+                details = usage.get("prompt_tokens_details")
+                cached = details.get("cached_tokens") if isinstance(details, dict) else None
+                if cached is None:
+                    cached = usage.get("cache_read_input_tokens")
+                if isinstance(cached, int) and not isinstance(cached, bool) and cached >= 0:
+                    self.timing.cached_tokens = cached
         for _, call in sorted(calls.items()):
             if call["name"]:
                 self.timing.mark_token()
