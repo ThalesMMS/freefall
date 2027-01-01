@@ -16,7 +16,7 @@ import FreefallCore
     state.brainKeys = { _ in vault }
     #expect(state.saveServer(model, key: "", remove: false))
     #expect(state.keyReader()() == [CustomServer.modelKey: "old"])
-    #expect(state.brainArguments.contains("disabled"))
+    #expect(state.brainArguments.suffix(2) == ["--stt", "off"])
     #expect(state.saveServer(speech, key: "second", remove: false, saveKey: { vault[$1] = $0; return true }))
     #expect(state.keyReader()() == [CustomServer.modelKey: "old", CustomServer.speechKey: "second"])
     #expect(state.providerSpec == "openai-compatible:vision/x")
@@ -64,4 +64,47 @@ import FreefallCore
     state.autoStartBrain = true
     state.connect()
     #expect(starts == 1 && state.session == nil)
+}
+
+@MainActor @Test func plannerOnlyUsesJustTheSavedModelAndTurnsSpeechOff() throws {
+    let state = onboardingState()
+    let planner = try #require(CustomServer(service: .llm, endpoint: "https://planner.example/v1", model: "vision"))
+    state.provider = CustomServer.name
+    state.customLLM = planner
+    state.customSTT = nil
+    state.brainKeys = { accounts in
+        #expect(accounts == [planner.account])
+        return [planner.account: "synthetic"]
+    }
+    #expect(state.brainProviderSpec == "openai-compatible:vision")
+    #expect(state.brainArguments == ["--decider", "local", "--stt", "off"])
+    #expect(state.customEnvironment == planner.environment)
+    #expect(state.keyReader()() == [CustomServer.modelKey: "synthetic"])
+    #expect(state.shownRecipients == [planner.recipient])
+    state.firstLook = true
+    #expect(state.brainAccounts.isEmpty && state.customEnvironment.isEmpty)
+    #expect(!state.brainArguments.contains("--decider"))
+}
+
+@MainActor @Test func customProviderRestoresItsSavedServerAlongsideOtherModels() throws {
+    let state = onboardingState()
+    state.applyBrainSettings = {}
+    state.chooseModel("Local")
+    state.model = "fixture-vision:4b"
+    state.customLLM = try #require(CustomServer(service: .llm, endpoint: "https://planner.example/v1", model: "vision"))
+    state.chooseModel(CustomServer.name)
+    #expect(state.model == "vision")
+    state.chooseModel("Local")
+    #expect(state.model == "fixture-vision:4b")
+    state.chooseModel(CustomServer.name)
+    #expect(state.model == "vision")
+    #expect(state.providerSpec == "openai-compatible:vision")
+    state.consent.accept(state.shownRecipients)
+    state.autoStartBrain = true
+    state.brainURL = "wss://other.example/v1/session"
+    var starts = 0
+    state.ensureBrain = { _, _ in starts += 1 }
+    state.connect()
+    #expect(starts == 0 && state.session == nil)
+    #expect(state.brainNote?.contains("Custom needs the local brain") == true)
 }

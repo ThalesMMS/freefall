@@ -12,8 +12,13 @@ struct HistoryView: View {
         Self.filter(state.tasks, matching: query)
     }
 
+    private static func searchTerm(_ query: String) -> String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     static func filter(_ tasks: [TaskRecord], matching query: String) -> [TaskRecord] {
-        query.isEmpty ? tasks : tasks.filter { $0.title.localizedCaseInsensitiveContains(query) }
+        let term = searchTerm(query)
+        return term.isEmpty ? tasks : tasks.filter { $0.title.localizedCaseInsensitiveContains(term) }
     }
 
     var groups: [(String, [TaskRecord])] {
@@ -45,7 +50,7 @@ struct HistoryView: View {
             if let t = Self.detailTask(from: state.tasks, matching: query, selection: selection) {
                 detail(t)
             } else {
-                Text(query.isEmpty ? "No tasks yet" : "No tasks match your search").font(T.body).foregroundStyle(P.ink2)
+                Text(Self.searchTerm(query).isEmpty ? "No tasks yet" : "No tasks match your search").font(T.body).foregroundStyle(P.ink2)
             }
         }
         .tint(P.canopy)
@@ -57,7 +62,7 @@ struct HistoryView: View {
 
     func row(_ t: TaskRecord) -> some View {
         HStack(spacing: 8) {
-            StepGlyph(status: t.state == "active" ? .active : t.landed ? .done : .failed)
+            StepGlyph(status: t.historyStatus.glyph)
             VStack(alignment: .leading, spacing: 1) {
                 Text(t.title).font(T.body).lineLimit(1)
                 Text(t.started.formatted(date: .omitted, time: .shortened)).font(T.caption).foregroundStyle(P.ink3)
@@ -67,6 +72,7 @@ struct HistoryView: View {
         }
         .frame(height: 34)
         .accessibilityElement(children: .combine)
+        .accessibilityValue(t.historyStatus.label)
     }
 
     func detail(_ t: TaskRecord) -> some View {
@@ -92,13 +98,14 @@ struct HistoryView: View {
                 }
                 HStack(spacing: 8) {
                     Button("Replay in Dry-run") {
-                        state.mode = .dryRun
+                        state.chooseMode(.dryRun)
                         state.ask(t.title, replay: true)  // never remembered: the title may be model text
                     }.buttonStyle(SecondaryButton())
+                        // A typing request saved as its length: nothing to replay.
+                        .disabled(t.titleIsRedacted)
                     Button("Copy log") {
-                        let log = t.steps.map { "\($0.line)\t\(String(format: "%.2f s", $0.totalMs / 1000))" }.joined(separator: "\n")
                         NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(log, forType: .string)
+                        NSPasteboard.general.setString(Self.copyLog(t), forType: .string)
                     }.buttonStyle(SecondaryButton())
                 }
             }
@@ -106,6 +113,16 @@ struct HistoryView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(P.surface)
+    }
+
+    /// What Copy log puts on the clipboard: one line per step and its time,
+    /// with the client's reason after a failed one (public #1297), as
+    /// history.json keeps them: a typed value only as its length
+    /// (`type [typed 12 chars]`), also where a `done` or `say` line quotes
+    /// it. Copied text is meant to be pasted into an issue or a chat, so it
+    /// never carries what the task typed (public #2595).
+    static func copyLog(_ t: TaskRecord) -> String {
+        Step.copyLog(t.persisted.steps)
     }
 
     func meta(_ t: TaskRecord, waited: Double) -> String {
@@ -143,7 +160,8 @@ struct HistoryView: View {
             Text("\(n)").font(T.mono).foregroundStyle(P.ink3).frame(width: 16, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
                 Text(s.line).font(T.mono).foregroundStyle(P.ink).lineLimit(1)
-                Text(s.text).font(T.caption).foregroundStyle(P.ink3).lineLimit(1)
+                Text(s.text).font(T.caption).foregroundStyle(s.ok ? P.ink3 : P.cutaway).lineLimit(1)
+                    .help(s.error ?? s.text)  // the client's whole reason for a failed step
             }
             .frame(width: 170, alignment: .leading)
             Image(systemName: s.ok ? "checkmark" : "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(s.ok ? P.canopy : P.cutaway)

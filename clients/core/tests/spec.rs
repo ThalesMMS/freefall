@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use freefall_client_core::media::HEADER_BYTES;
+use freefall_client_core::media::{self, HEADER_BYTES, MediaKind};
 use freefall_client_core::privacy::{AxNode, CaptureScope, TargetBinding, element_table};
 use freefall_client_core::protocol::*;
 use serde_json::{Value, json};
@@ -74,6 +74,25 @@ fn same_events_media_header_and_modes() {
 }
 
 #[test]
+fn media_kinds_round_trip_with_their_wire_ids() {
+    let s = spec();
+    let kinds = s["x-media"]["kinds"].as_object().unwrap();
+    let expected = [
+        (MediaKind::ScreenFrame, "screen_frame"),
+        (MediaKind::AudioIn, "audio_in"),
+        (MediaKind::VoiceOut, "voice_out"),
+        (MediaKind::SpeechPlannerIn, "speech_planner_in"),
+    ];
+    assert_eq!(kinds.len(), expected.len());
+    for (kind, name) in expected {
+        let frame = media::encode(kind, 0.5, 17, &[1, 2]);
+        assert_eq!(kinds[&frame[0].to_string()]["name"], name);
+        assert_eq!(media::decode(&frame).unwrap(), (kind, 0.5, 17, &[1, 2][..]));
+    }
+    assert_eq!(MediaKind::from_byte(255), None);
+}
+
+#[test]
 fn client_payloads_fit_the_spec() {
     let s = spec();
     let display = DisplayInfo {
@@ -97,6 +116,8 @@ fn client_payloads_fit_the_spec() {
             capabilities: CAPABILITIES.iter().map(|c| c.to_string()).collect(),
             drive_consent: None,
             platform: Some("windows".into()),
+            owner_nonce: Some("0123456789abcdef".repeat(4)),
+            owner_proof: Some("414478ee5e3b3849c5c20943ae231d5df63f434a806eda17eb925f534425b349".into()),
         },
     );
     let platforms: Vec<&str> = s["$defs"]["SessionCreate"]["properties"]["platform"]["enum"]
@@ -118,6 +139,7 @@ fn client_payloads_fit_the_spec() {
             changed_rect: Some(vec![]),
             region: Some([0.0; 4]),
             windows: Some(1),
+            captured: Some(0.5),
         },
     );
     keys_fit(&s, "CommandResults", &CommandResults { results: vec![] });
@@ -157,6 +179,15 @@ fn client_payloads_fit_the_spec() {
             frontmost_app: None,
             pointer: Point { x: 1.0, y: 2.0 },
             drive_consent: Some(false),
+            ax_focus: Some(brain::AxFocus {
+                role: "field".into(),
+                title: "Text editor".into(),
+                context: None,
+                after_cmd: Some("c_1".into()),
+                bundle: None,
+            }),
+            frames_held: Some("the window is minimized or on another desktop".into()),
+            frames_held_since: Some(3.5),
         },
     );
     let me = TargetBinding { pid: 1, start_time: 2 };
@@ -170,6 +201,11 @@ fn client_payloads_fit_the_spec() {
     };
     let (els, _) = element_table(&[node], me, [10, 10]);
     keys_fit(&s, "AXElement", &els[0]);
+    let (els, _) = element_table(&dialog_tree(), me, [128, 96]);
+    assert!(els.iter().any(|e| e.dialog.is_some()));
+    for e in &els {
+        keys_fit(&s, "AXElement", e);
+    }
     keys_fit(
         &s,
         "AXElements",
@@ -177,9 +213,17 @@ fn client_payloads_fit_the_spec() {
             table: "t1".into(),
             frame_seq: 1,
             frame: [10, 10],
+            app: Some("Notes".into()),
+            covered: Some(vec![1]),
             elements: Some(els.clone()),
             truncated: Some(true),
             unchanged: None,
+            offscreen: Some(vec![AxElement {
+                n: None,
+                ..els[0].clone()
+            }]),
+            read_t: Some(3.5),
+            menu_bar: Some(vec!["File".into(), "Edit".into(), "View".into()]),
         },
     );
     keys_fit(
@@ -187,9 +231,11 @@ fn client_payloads_fit_the_spec() {
         "AXResult",
         &AxResult {
             query_id: "q".into(),
-            app: None,
+            app: Some("FixtureApp".into()),
             elements: els,
+            windows: Some(vec![[0, 0, 10, 10]]),
             frame: Some([10, 10]),
+            table: Some("e2".into()),
         },
     );
     assert_eq!(serde_json::to_value(NackScope::UserInput).unwrap(), json!("user-input"));
@@ -213,4 +259,57 @@ fn every_brain_example_parses() {
         }
     }
     assert!(parsed >= 15);
+}
+
+/// A window with a "Delete report?" dialog, as the Windows and Linux
+/// mappings hand it to the core (owner pid 1, start time 2), in a 128x96
+/// frame (the Python brain tests' screen).
+fn dialog_tree() -> Vec<AxNode> {
+    let me = TargetBinding { pid: 1, start_time: 2 };
+    let node = |role: &str, title: &str, rect: [i64; 4], children: Vec<AxNode>| AxNode {
+        role: role.into(),
+        title: Some(title.into()),
+        enabled: true,
+        owner: Some(me),
+        rect,
+        children,
+        ..Default::default()
+    };
+    let mut dialog = node(
+        "window",
+        "Delete report?",
+        [20, 20, 90, 60],
+        vec![
+            node(
+                "text",
+                "Report 12 will be deleted. This cannot be undone.",
+                [24, 28, 80, 8],
+                vec![],
+            ),
+            node("button", "OK", [30, 60, 24, 8], vec![]),
+            node("button", "Cancel", [60, 60, 24, 8], vec![]),
+        ],
+    );
+    dialog.dialog = true;
+    vec![node(
+        "window",
+        "Reports",
+        [0, 0, 128, 96],
+        vec![node("button", "New report", [2, 2, 30, 8], vec![]), dialog],
+    )]
+}
+
+/// The element table the Windows and Linux clients send for `dialog_tree`
+/// is the one the Python brain's tests feed the safety gate and routine
+/// replay (tests/test_gate_rust_dialog.py): the two sides agree on the
+/// `dialog` field.
+#[test]
+fn dialog_elements_match_the_shared_fixture() {
+    let mut dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    dir.push("fixtures/dialog_elements.json");
+    let me = TargetBinding { pid: 1, start_time: 2 };
+    let (els, truncated) = element_table(&dialog_tree(), me, [128, 96]);
+    let got = json!({ "frame": [128, 96], "truncated": truncated, "elements": els });
+    let want: Value = serde_json::from_str(&std::fs::read_to_string(&dir).unwrap()).unwrap();
+    assert_eq!(got, want, "regenerate {} from this test's output", dir.display());
 }

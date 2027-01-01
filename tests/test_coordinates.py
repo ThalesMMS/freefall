@@ -32,6 +32,14 @@ from freefall.providers.fake import FakeProvider
 from freefall.safety.gate import SafetyGate
 from freefall.safety.killswitch import KillSwitch
 from freefall.types import Frame
+from brain_host import as_brain_host
+
+
+@pytest.fixture(autouse=True)
+def _mac_brain(monkeypatch):
+    # The gates in this file name macOS: the brain reads key names like a Mac
+    # on every runner (tests/conftest.py).
+    as_brain_host(monkeypatch, "macos")
 
 
 def one(text, w, h, space=NORM1000):
@@ -82,6 +90,38 @@ def test_drag_inspect_and_scroll_conversion():
     assert (s.args["x"], s.args["y"], s.args["dx"], s.args["dy"]) == (436, 288, 0, 300)
     c = one("click 500 500 right x2\n", 872, 576)
     assert c.raw == "click 436 288 right x2"
+
+
+# Public #3571 (public PR #494): copy's 8-pixel minimum is in pixels on the grid too.
+def test_grid_copy_rejects_a_region_too_small_in_pixels():
+    line = "copy 100 100 20 10"  # 26 x 7 pixels on 1280 x 720
+    first, bad = parse_all("click 500 500\n" + line, width=1280, height=720, space=NORM1000)
+    assert isinstance(first, Command) and first.index == 0
+    assert isinstance(bad, Rejected) and bad.reason == "copy needs W and H of at least 8", bad
+    assert bad.raw == line and bad.index == 1
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("copy 100 100 20 11", "copy 128 72 26 8"),  # exactly 8 pixels high
+        ("copy 100 100 7 20", "copy 128 72 9 14"),  # 7 on the grid, 9 pixels wide
+    ],
+)
+def test_grid_copy_accepts_regions_at_least_eight_pixels_across(line, expected):
+    region = one(line, 1280, 720)
+    assert region.raw == expected and region.as_written == line
+    # The pixel line it becomes parses to the same region.
+    parsed = parse_line(region.raw, width=1280, height=720)
+    assert isinstance(parsed, Command) and parsed.args == region.args
+
+
+def test_pixel_copy_still_rejects_a_seven_pixel_width():
+    line = "copy 100 100 7 20"
+    assert isinstance(parse_line(line), Rejected)
+    assert isinstance(parse_line(line, width=1001, height=1001), Rejected)  # without grid=, pixels
+    (bad,) = parse_all(line, width=1280, height=720, space=PIXELS)
+    assert isinstance(bad, Rejected) and "at least 8" in bad.reason
 
 
 @pytest.mark.parametrize("tool", ["pen", "marker"])
@@ -179,6 +219,23 @@ def test_provider_conventions():
         coordinate_space(gem, "percent")
 
 
+@pytest.mark.parametrize(
+    "spec,space",
+    [
+        ("ollama:qwen3-vl:4b-instruct", NORM1000),
+        ("lmstudio:Qwen/Qwen3-VL-8B-Instruct-GGUF", NORM1000),
+        ("openrouter:qwen/qwen3-vl-32b-instruct", NORM1000),
+        ("ollama:qwen2.5vl:7b", PIXELS),
+        ("ollama:qwen3:4b", PIXELS),
+        ("vllm:Qwen3-VL/custom-pixel-model", PIXELS),
+    ],
+)
+def test_qwen_coordinate_space_follows_the_model(spec, space):
+    provider = get_provider(spec, Config())
+    assert coordinate_space(provider, "auto") == space
+    assert coordinate_space(provider, "pixels") == PIXELS
+
+
 def test_prompt_names_the_grid_only_for_grid_models():
     assert "0-1000 grid" in system_prompt(NORM1000)
     assert "pixels in the attached screenshot" in system_prompt(PIXELS)
@@ -210,7 +267,7 @@ def run_brain(w, h, scripts):
         decider=decider,
         ring=ring,
         executor=Executor(DryRunBackend(), clock, ks),
-        gate=SafetyGate(decider),
+        gate=SafetyGate(decider, platform="macos"),
         clock=clock,
         killswitch=ks,
         config=BrainConfig(max_turns=2),

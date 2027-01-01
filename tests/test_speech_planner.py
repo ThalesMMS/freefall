@@ -14,7 +14,9 @@ def configured(monkeypatch):
     monkeypatch.setenv("OPENAI_COMPATIBLE_API_KEY", "vision-test")
     monkeypatch.setenv("FREEFALL_REMOTE_STT_BASE_URL", "https://example.org/stt/v1")
     monkeypatch.setenv("FREEFALL_OPENAI_COMPATIBLE_BASE_URL", "https://example.org/v1")
-    return Session(Config(provider="openai-compatible:vision", stt="remote-stt:whisper", decider="local"))
+    session = Session(Config(provider="openai-compatible:vision", stt="remote-stt:whisper", decider="local"))
+    session.owner = True  # the managed app that started this brain
+    return session
 
 
 def test_speech_requires_wake_word_and_uses_normal_session(monkeypatch):
@@ -182,7 +184,7 @@ def test_inactivity_only_resets_for_addressed_requests(monkeypatch):
         s.clock.now = lambda: now
         await s.live_start("speech-planner", speech_url=s.cfg.base_url("remote-stt"))
         live = s.live
-        live.stt.transcribe = AsyncMock(side_effect=["A+B, open the report", "background speech"])
+        live.stt.transcribe = AsyncMock(side_effect=["A+B, open the report file", "background speech"])
         now = 300
         await live._turn(b"")
         assert live.deadline == 900
@@ -196,7 +198,7 @@ def test_inactivity_only_resets_for_addressed_requests(monkeypatch):
             "live.state", on=False, provider="speech-planner", error="Live stopped after 10 minutes without a request."
         )
         assert "background speech" not in str(s.emit.await_args_list)
-        s.start.assert_awaited_once_with("open the report", user=True)
+        s.start.assert_awaited_once_with("open the report file", user=True)
         await s.close()
 
     asyncio.run(run())
@@ -215,7 +217,7 @@ def test_stop_cancels_slow_transcription_even_if_it_returns_text(monkeypatch):
             try:
                 await asyncio.Future()
             except asyncio.CancelledError:
-                return "A+B, open the report"
+                return "A+B, open the report file"
 
         live.stt.transcribe = slow
         live.feed_audio(b"\x00\x40" * 12000 + bytes(48000))
@@ -244,5 +246,62 @@ def test_speech_requires_explicit_opt_in_and_respects_frame_guard(monkeypatch):
         assert live.pending is None
         live.stt.transcribe.assert_not_awaited()
         await s.close()
+
+    asyncio.run(run())
+
+
+def test_custom_live_obeys_the_brains_provider_restrictions(monkeypatch):
+    async def run():
+        s = configured(monkeypatch)
+        s.owner = False
+        try:
+            with pytest.raises(LiveStartError, match="not allowed"):
+                await s.live_start("speech-planner", speech_url=s.cfg.base_url("remote-stt"))
+            assert s.live is None
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+def test_push_to_talk_audio_never_enters_hands_free(monkeypatch):
+    async def run():
+        s = configured(monkeypatch)
+        try:
+            await s.live_start("speech-planner", speech_url=s.cfg.base_url("remote-stt"))
+            live = s.live
+            live.stt.transcribe = AsyncMock()
+            await s.receive(HEADER.pack(2, 0, 1) + b"\x00\x40" * 12000 + bytes(48000))
+            assert not live.vad._buf and not live.vad._pre and live.pending is None
+            assert not s.audio
+            live.stt.transcribe.assert_not_awaited()
+        finally:
+            await s.close()
+
+    asyncio.run(run())
+
+
+def test_confirmation_discards_speech_and_resets_buffer(monkeypatch):
+    async def run():
+        s = configured(monkeypatch)
+        try:
+            await s.live_start("speech-planner", speech_url=s.cfg.base_url("remote-stt"))
+            live = s.live
+            s.start = AsyncMock()
+            live.stt.transcribe = AsyncMock(return_value="A+B, open the file")
+            speech = b"\x00\x40" * 12000
+            silence = bytes(48000)
+            live.feed_audio(speech)
+            await live.enter_safety_pause(reason="confirm")
+            live.feed_audio(speech + silence)
+            await live.exit_safety_pause(approved=True)
+            live.feed_audio(silence)
+            assert live.pending is None
+            live.stt.transcribe.assert_not_awaited()
+            live.feed_audio(speech + silence)
+            await live.pending
+            s.start.assert_awaited_once_with("open the file", user=True)
+        finally:
+            await s.close()
 
     asyncio.run(run())

@@ -9,8 +9,9 @@ extension AppState {
     }
 
     var customEnvironment: [String: String] {
-        guard isCustom else { return [:] }
-        var env = ["FREEFALL_LIVE_WAKE_WORD": wakeWord]
+        guard isCustom && !firstLook else { return [:] }
+        var env: [String: String] = [:]
+        if !voiceKeptLocal, customSTT != nil { env["FREEFALL_LIVE_WAKE_WORD"] = wakeWord }
         for service in activeServers { env.merge(service.environment) { _, value in value } }
         return env
     }
@@ -18,7 +19,7 @@ extension AppState {
     /// Capture an immutable mapping before the launch queue reads the Keychain.
     func keyReader() -> () -> [String: String] {
         let read = brainKeys
-        let accounts = keyAccountsForBrain
+        let accounts = brainAccounts
         let names = Dictionary(uniqueKeysWithValues: activeServers.map { ($0.account, $0.service.key) })
         return {
             let values = read(accounts)

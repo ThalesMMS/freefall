@@ -21,6 +21,13 @@ class SpeechPlanner:
     idle_seconds = 10 * 60
     max_fps = 0  # Only the normal planner requests frames.
 
+    audio_overrun = False
+
+    @property
+    def backend(self):
+        """This agent handles the audio itself, without a realtime model."""
+        return self
+
     def __init__(self, session):
         self.session = session
         cfg = session.cfg
@@ -35,6 +42,7 @@ class SpeechPlanner:
         self.vad = self._new_vad()
         # Never send candidate transcripts to a remote decider or collect VoiceEvents.
         self.voice = VoicePipeline(self.stt, LocalDecider())
+        self.paused = False
         self.pending = None
         self.job = None
         self.deadline = session.clock.now() + self.idle_seconds
@@ -54,7 +62,15 @@ class SpeechPlanner:
 
     def _listening(self):
         s = self.session
-        return s.live is self and s.clock.now() < self.deadline and not s.guard_tripped()
+        return s.live is self and not self.paused and s.clock.now() < self.deadline and not s.guard_tripped()
+
+    async def enter_safety_pause(self, *, reason="confirm"):
+        """A reply to a confirmation is never another voice request."""
+        self.paused = True
+        self.cancel_tools()
+
+    async def exit_safety_pause(self, *, approved):
+        self.paused = False
 
     def feed_audio(self, pcm: bytes):
         if not self._listening():
@@ -87,7 +103,7 @@ class SpeechPlanner:
             if is_stop(request):
                 await s.stop()
                 return
-            score, _ = await self.voice.addressed_probability(request, require_complete=True, ended=True)
+            score, _ = await self.voice.complete_request_probability(request)
             if score is None or score < self.voice.act_threshold:
                 return
             if not self._listening() or asyncio.current_task().cancelling():
@@ -105,10 +121,12 @@ class SpeechPlanner:
         except Exception:
             await s.emit("error", code="audio", message="Cannot transcribe or start the spoken request.")
 
-    def cancel_tools(self):
+    def cancel_tools(self, *, reply_queued=False):
         self.vad = self._new_vad()
         if self.pending and self.pending is not asyncio.current_task():
             self.pending.cancel()
+            return [self.pending]
+        return []
 
     async def close(self):
         self.cancel_tools()

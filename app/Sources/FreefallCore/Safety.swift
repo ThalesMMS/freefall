@@ -7,6 +7,23 @@ public final class SessionClock: @unchecked Sendable {
     public init(startNanos: UInt64) { start = startNanos }
     public func now() -> Double { Double(DispatchTime.now().uptimeNanoseconds &- start) / 1e9 }
     public func ms(since t: Double) -> Double { (now() - t) * 1000 }
+    /// A host-time instant (mach_absolute_time ticks, as ScreenCaptureKit's
+    /// displayTime) on this clock; nil before the clock started.
+    public func at(hostTicks: UInt64) -> Double? {
+        var tb = mach_timebase_info_data_t()
+        guard mach_timebase_info(&tb) == 0, tb.denom != 0 else { return nil }
+        let nanos = UInt64((Double(hostTicks) * Double(tb.numer) / Double(tb.denom)).rounded())
+        return at(uptimeNanos: nanos)
+    }
+    /// An uptime instant in nanoseconds (DispatchTime's) on this clock; nil before the clock started.
+    public func at(uptimeNanos: UInt64) -> Double? {
+        uptimeNanos >= start ? Double(uptimeNanos - start) / 1e9 : nil
+    }
+    /// An instant on this clock as uptime nanoseconds (DispatchTime's), rounded down.
+    public func uptimeNanos(at t: Double) -> UInt64 {
+        guard t.isFinite, t > 0 else { return start }
+        return start &+ UInt64((t * 1e9).rounded(.down))
+    }
 }
 
 /// Esc twice within `window` seconds stops everything. Pure logic.
@@ -195,6 +212,9 @@ public struct FrameHistory: Sendable {
         public var seq: UInt32
         public var ts: Double
         public var changedRect: [Int]?
+        /// The separate areas that changed, when the capturer knows them.
+        /// `changedRect` is the box around them, and `isStale` uses only that box.
+        public var changedRects: [[Int]]?
     }
 
     public var staleMs: Double
@@ -206,8 +226,8 @@ public struct FrameHistory: Sendable {
         self.capacity = capacity
     }
 
-    public mutating func record(seq: UInt32, ts: Double, changedRect: [Int]?) {
-        entries.append(Entry(seq: seq, ts: ts, changedRect: changedRect))
+    public mutating func record(seq: UInt32, ts: Double, changedRect: [Int]?, changedRects: [[Int]]? = nil) {
+        entries.append(Entry(seq: seq, ts: ts, changedRect: changedRect, changedRects: changedRects))
         if entries.count > capacity { entries.removeFirst(entries.count - capacity) }
     }
 
@@ -226,6 +246,8 @@ public struct FrameHistory: Sendable {
             guard let r = e.changedRect else { return true }  // unknown region: assume it changed
             if r.isEmpty { continue }  // heartbeat: nothing changed since the previous frame
             guard r.count == 4 else { return true }
+            // The box around everything that changed decides, even when the
+            // separate areas inside it are far from the target.
             let hit = p.x + radius >= r[0] && p.x - radius <= r[0] + r[2] && p.y + radius >= r[1] && p.y - radius <= r[1] + r[3]
             if hit { return true }
         }

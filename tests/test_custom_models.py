@@ -60,3 +60,13 @@ def test_custom_requests_use_independent_credentials_routes_and_models(monkeypat
         ]
 
     asyncio.run(run())
+
+
+def test_managed_speech_off_and_keyless_custom_speech(monkeypatch):
+    from freefall.cli import serve_notes
+
+    monkeypatch.delenv("REMOTE_STT_API_KEY", raising=False)
+    for choice in ("off", "remote-stt:voice"):
+        cfg = Config(provider="openai-compatible:vision", decider="local", stt=choice)
+        serve_notes(cfg)
+        assert cfg.stt == choice

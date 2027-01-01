@@ -5,74 +5,89 @@ import SwiftUI
 
 /// The on-device speech models: asks the brain's `speech-model` command to
 /// check, download or remove them, one at a time, and follows its output.
+/// The states live in `SpeechInstall` (FreefallCore), which is tested.
+/// Used by Settings > Voice and by the Voice step of onboarding.
 final class SpeechModels: ObservableObject {
-    @Published var states: [String: SpeechModelState] = [:]
+    @Published private(set) var flow = SpeechInstall()
     @Published var available = true
     @Published var needsRuntime = false  // this brain has no local-stt extra: nothing to download into
-    @Published private(set) var working: String?  // the model being downloaded or removed
+    @Published private(set) var removing: String?  // the model being removed
     @Published private(set) var removalErrors: [String: String] = [:]  // why the last remove failed, by model
+    @Published private(set) var statusError: String?
     private var process: Process?
+    /// The brain's command line for `speech-model ...`; a fake tool in tests.
+    var tool: ([String]) throws -> (executable: String, arguments: [String]) = {
+        let c = try BrainProcess.tool($0)
+        return (c.executable, c.arguments)
+    }
 
-    func state(_ id: String) -> SpeechModelState { states[id] ?? .checking }
+    init(preview: SpeechInstall? = nil) {
+        if let preview { flow = preview }
+    }
+
+    func state(_ id: String) -> SpeechModelState { flow.state(id) }
+    /// The model being downloaded or removed.
+    var working: String? { flow.working ?? removing }
 
     func refresh() {
+        guard process == nil else { return }
+        statusError = nil
         needsRuntime = false
         run(["status"]) { [weak self] line in
             if line == "unavailable" { self?.available = false }
             if line == "needs-runtime" { self?.needsRuntime = true }
-            if let s = LocalSpeechModel.status(line: line) { self?.available = true; self?.states[s.id] = s.state }
-        } end: { _ in }
-    }
-
-    func install(_ id: String, then done: @escaping () -> Void) {
-        guard process == nil else { return }
-        working = id
-        removalErrors[id] = nil
-        states[id] = .downloading(0)
-        run(["install", id]) { [weak self] line in
-            guard let s = SpeechModelState(line: line) else { return }
-            self?.states[id] = s
-        } end: { [weak self] _ in
-            self?.working = nil
-            switch self?.state(id) {
-            case .downloading: self?.states[id] = .failed("The download stopped. Try again.")
-            case .ready:
-                done()
-            default: break
-            }
+            if LocalSpeechModel.status(line: line) != nil { self?.available = true; self?.flow.status(line: line) }
+        } end: { [weak self] ok in
+            // The command's explicit unavailable response has its own instructions.
+            guard !ok, self?.available == true else { return }
+            self?.statusError = "The brain could not check models on this Mac."
         }
     }
 
-    func remove(_ id: String) {
-        guard process == nil else { return }
-        working = id
+    /// Downloads one model (only when the user picked it); `done` gets it once ready.
+    func install(_ id: String, then done: @escaping () -> Void) {
+        guard process == nil, flow.begin(id) else { return }
+        removalErrors[id] = nil
+        run(["install", id]) { [weak self] line in
+            self?.flow.install(line: line)
+        } end: { [weak self] _ in
+            if self?.flow.ended() == id { done() }
+        }
+    }
+
+    /// Removes one model; `done` gets whether it is gone, so the caller can
+    /// keep it selected when the removal failed (public #594).
+    func remove(_ id: String, then done: @escaping (Bool) -> Void) {
+        guard process == nil, working == nil else { return done(false) }
+        removing = id
         removalErrors[id] = nil
         var output: [String] = []
         run(["remove", id]) { output.append($0) } end: { [weak self] ok in
-            self?.working = nil
+            self?.removing = nil
             if let why = SpeechModelState.removalError(succeeded: ok, output: output) {
                 // Files may remain: show why, and re-read what is really on disk.
                 self?.removalErrors[id] = why
                 self?.refresh()
+                done(false)
             } else {
-                self?.states[id] = .missing
+                self?.flow.removed(id)
+                done(true)
             }
         }
     }
 
     func cancel() {
-        let id = working
         process?.terminate()
         process = nil
-        working = nil
-        if let id { states[id] = .missing }
+        removing = nil
+        flow.cancel()
     }
 
     /// Runs the tool off the main thread; `line` and `end` come on it, and
     /// not at all once cancelled.
     private func run(_ action: [String], line: @escaping (String) -> Void, end: @escaping (Bool) -> Void) {
         guard process == nil else { return }
-        guard let cmd = try? BrainProcess.tool(["speech-model"] + action) else {
+        guard let cmd = try? tool(["speech-model"] + action) else {
             available = false
             return end(false)
         }
@@ -86,11 +101,11 @@ final class SpeechModels: ObservableObject {
         func onMain(_ f: @escaping () -> Void) {
             DispatchQueue.main.async { [weak self] in if self?.process === p { f() } }
         }
-        DispatchQueue.global().async {
+        DispatchQueue.global().async { [weak self] in
             var ok = false
             if (try? p.run()) != nil {
                 var buffer = Data()
-                while case let d = out.fileHandleForReading.availableData, !d.isEmpty {
+                while let d = PipeRead.wait(out.fileHandleForReading) {  // not availableData: it raises on EAGAIN (#591)
                     buffer.append(d)
                     while let nl = buffer.firstIndex(of: 10) {
                         let text = String(decoding: buffer[..<nl], as: UTF8.self)
@@ -101,7 +116,7 @@ final class SpeechModels: ObservableObject {
                 p.waitUntilExit()
                 ok = p.terminationStatus == 0
             }
-            onMain { [weak self] in
+            onMain {
                 self?.process = nil
                 end(ok)
             }
@@ -131,6 +146,10 @@ struct SpeechRecognitionSection: View {
                     Text("On-device speech is not part of this brain. Freefall.dmg includes it; for a source install with Python 3.12 or 3.13, run in the Freefall folder: make app")
                         .font(T.callout).foregroundStyle(P.ink2)
                 }
+                if let error = models.statusError {
+                    Text(error).font(T.callout).foregroundStyle(.red)
+                    Button("Retry model check") { models.refresh() }
+                }
                 ForEach(LocalSpeechModel.all) { row($0) }
             } else {
                 Text("On-device speech needs Python 3.12 or 3.13. Install Python 3.13, delete the .venv folder in the Freefall folder, then run: make app")
@@ -146,7 +165,8 @@ struct SpeechRecognitionSection: View {
                 Text(m.size).font(T.caption).foregroundStyle(P.ink3)
                 Spacer()
                 switch models.state(m.id) {
-                case .checking, .unavailable: ProgressView().controlSize(.small)
+                case .checking, .unavailable:
+                    if models.statusError == nil { ProgressView().controlSize(.small) }
                 case .missing, .failed:
                     Button("Download") { models.install(m.id) { state.speechModel = m.id } }
                         .disabled(models.working != nil || models.needsRuntime)
@@ -157,8 +177,9 @@ struct SpeechRecognitionSection: View {
                 case .ready:
                     if state.speechModel == m.id { Text("In use").font(T.caption).foregroundStyle(P.landed) }
                     Button("Remove") {
-                        if state.speechModel == m.id { state.speechModel = "" }
-                        models.remove(m.id)
+                        models.remove(m.id) { removed in
+                            if removed, state.speechModel == m.id { state.speechModel = "" }
+                        }
                     }
                     .disabled(models.working != nil)
                 }

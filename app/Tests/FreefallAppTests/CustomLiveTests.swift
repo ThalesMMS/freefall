@@ -1,4 +1,4 @@
-import FreefallClient
+@testable import FreefallClient
 import Foundation
 import Testing
 import FreefallCore
@@ -12,11 +12,14 @@ import FreefallCore
     let state = AppState(store: store)
     state.wakeWord = "Echo"
     #expect(state.sessionLiveProvider == CustomServer.live)
-    #expect(state.customEnvironment["FREEFALL_LIVE_WAKE_WORD"] == "Echo")
+    #expect(state.customEnvironment["FREEFALL_LIVE_WAKE_WORD"] == nil)
+    state.customSTT = CustomServer(service: .stt, endpoint: BrainLaunch.Voice.localURL, model: "speech")
+    let child = BrainLaunch.childEnvironment(base: ["FREEFALL_LIVE_WAKE_WORD": "old"], keys: [:], settings: state.customEnvironment)
+    #expect(child["FREEFALL_LIVE_WAKE_WORD"] == "Echo")
     #expect(AppState(store: store).wakeWord == "Echo")
     state.setLive(true)
     #expect(!state.live)
-    #expect(state.liveProblem != nil)
+    #expect(state.liveError != nil)
     state.provider = "Demo"
     #expect(state.sessionLiveProvider != CustomServer.live)
     #expect(state.customEnvironment.isEmpty)
@@ -32,7 +35,7 @@ import FreefallCore
     state.consent.accept(state.shownRecipients)
     #expect(!state.live && state.livePrompt == nil)
     state.setLive(true)
-    #expect(!state.live && !state.mic.running)
+    #expect(!state.live && (state.mic as? MicStreamer)?.running == false)
     #expect(state.livePrompt == remote)
     #expect(remote.liveNotice.contains("speech.example:9443"))
     #expect(remote.liveNotice.contains("background speech"))
@@ -43,7 +46,7 @@ import FreefallCore
     state.setLive(true)
     state.customSTT = local
     state.confirmLive(remote)
-    #expect(!state.live && !state.mic.running)
+    #expect(!state.live && (state.mic as? MicStreamer)?.running == false)
     state.setLive(false)
     state.consent.accept(state.shownRecipients)
     state.setLive(true)
@@ -52,8 +55,8 @@ import FreefallCore
     state.session = ClientSession(config: SessionConfig())
     state.status = .connected
     state.confirmLive(local)
-    #expect(!state.live && !state.mic.running)
-    #expect(state.liveProblem?.contains("Input Monitoring") == true)
+    #expect(!state.live && (state.mic as? MicStreamer)?.running == false)
+    #expect(state.liveError?.contains("Input Monitoring") == true)
 }
 
 @MainActor @Test func listeningPanelDoesNotDependOnBuddyOrFocus() {
@@ -67,5 +70,20 @@ import FreefallCore
     #expect(panel.frame.width > 0 && panel.frame.height > 0)
     state.live = true
     state.stop()
-    #expect(!state.live && !state.mic.running)
+    #expect(!state.live && (state.mic as? MicStreamer)?.running == false)
+}
+
+@MainActor @Test func handsFreeStopsIfTheEscapeTapNoLongerWorks() {
+    let state = onboardingState()
+    state.provider = CustomServer.name
+    let session = ClientSession(config: SessionConfig())
+    state.session = session
+    state.wire(session)
+    state.live = true
+    // Input Monitoring was lost while connecting. No microphone may open.
+    let data: JSONValue = ["on": .bool(true), "provider": .string(CustomServer.live)]
+    session.handle(Envelope(type: EventType.liveState, ts: 0, data: data))
+    #expect(!state.live && !state.liveReady)
+    #expect((state.mic as? MicStreamer)?.running == false)
+    #expect(state.liveError?.contains("Input Monitoring") == true)
 }

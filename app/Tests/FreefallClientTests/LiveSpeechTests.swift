@@ -13,7 +13,7 @@ import Testing
     s.say("spoken")
     s.handle(try Envelope.decode(#"{"type":"live.state","id":"l","ts":2,"data":{"on":true,"provider":"gemini-live:test"}}"#))
     s.say("native audio")
-    #expect(speaker.spoken == ["spoken"])
+    #expect(speaker.spoken == (Freefall.voiceOutput ? ["spoken"] : []))
 }
 
 @MainActor @Test func emergencyStopIsLocalEvenWithoutBrainAcknowledgement() {
