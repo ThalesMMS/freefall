@@ -85,3 +85,26 @@ import FreefallCore
     #expect(state.brainAccounts.isEmpty && state.customEnvironment.isEmpty)
     #expect(!state.brainArguments.contains("--decider"))
 }
+
+@MainActor @Test func customProviderRestoresItsSavedServerAlongsideOtherModels() throws {
+    let state = onboardingState()
+    state.applyBrainSettings = {}
+    state.chooseModel("Local")
+    state.model = "fixture-vision:4b"
+    state.customLLM = try #require(CustomServer(service: .llm, endpoint: "https://planner.example/v1", model: "vision"))
+    state.chooseModel(CustomServer.name)
+    #expect(state.model == "vision")
+    state.chooseModel("Local")
+    #expect(state.model == "fixture-vision:4b")
+    state.chooseModel(CustomServer.name)
+    #expect(state.model == "vision")
+    #expect(state.providerSpec == "openai-compatible:vision")
+    state.consent.accept(state.shownRecipients)
+    state.autoStartBrain = true
+    state.brainURL = "wss://other.example/v1/session"
+    var starts = 0
+    state.ensureBrain = { _, _ in starts += 1 }
+    state.connect()
+    #expect(starts == 0 && state.session == nil)
+    #expect(state.brainNote?.contains("Custom needs the local brain") == true)
+}
