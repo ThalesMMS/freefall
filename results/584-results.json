@@ -1,0 +1,22 @@
+{
+  "main": {
+    "error": "invalid command batch"
+  },
+  "cancel": {
+    "value": [
+      "quit \"Calculator\" (denied: quit application (not confirmed))"
+    ]
+  },
+  "timeout": {
+    "value": [
+      "quit \"Calculator\" (denied: quit application (not confirmed))"
+    ]
+  },
+  "approved": {
+    "value": [
+      "quit \"Calculator\" (ok)"
+    ]
+  },
+  "optionalConfirmations": false,
+  "processTerminated": true
+}

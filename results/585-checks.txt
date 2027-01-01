@@ -1,0 +1,12 @@
+All checks passed!
+795 files already formatted
+mypy (report only, not a gate yet): 310 error(s) in src/
+10 passed in 0.74s
+
+Rust timing tests (debug and release)
+test every_deny_pattern_stays_linear_on_adversarial_repeats ... ignored, timing: make ci-rust and test-gate-parity run it with --release
+test load_does_not_fail_a_linear_search ... ignored, timing: make ci-rust and test-gate-parity run it with --release
+test the_growth_check_still_catches_a_quadratic_search ... ignored, timing: make ci-rust and test-gate-parity run it with --release
+test load_does_not_fail_a_linear_search ... ok
+test the_growth_check_still_catches_a_quadratic_search ... ok
+test every_deny_pattern_stays_linear_on_adversarial_repeats ... ok

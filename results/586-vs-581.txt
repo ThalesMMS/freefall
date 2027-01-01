@@ -1,0 +1,27 @@
+Freefall #586 | offline Python regression | tests/test_custom_connection_cli.py::test_check_speech_credentials_then_retry_without_contacting_vision
+Test from branch commit | SHA-256 d6dd32ba4b1d950e3db986546f57b8138662e0b79ae67da0feff63e2c90b02d8
+PYTHONPATH=src python -m pytest --tb=short --color=no -o addopts= -q tests/test_custom_connection_cli.py::test_check_speech_credentials_then_retry_without_contacting_vision
+
+BEFORE  df3c183456685f14c3106f56aae309b3846198e4
+F                                                                        [100%]
+=================================== FAILURES ===================================
+______ test_check_speech_credentials_then_retry_without_contacting_vision ______
+tests/test_custom_connection_cli.py:32: in test_check_speech_credentials_then_retry_without_contacting_vision
+    assert status == 0, result.err
+E   AssertionError: usage: freefall [-h] [--version]
+E                     {run,doctor,models,replay,bench,serve,speech-model,mcp,update,notes}
+E                     ...
+E     freefall: error: argument cmd: invalid choice: 'test-connection' (choose from run, doctor, models, replay, bench, serve, speech-model, mcp, update, notes)
+E     
+E   assert 2 == 0
+=========================== short test summary info ============================
+FAILED tests/test_custom_connection_cli.py::test_check_speech_credentials_then_retry_without_contacting_vision
+1 failed in 0.30s
+pytest exit: 1
+
+AFTER  7776d74f8e18e34d3e95f778da7c3d4e00640dbe
+.                                                                        [100%]
+1 passed in 0.44s
+pytest exit: 0
+
+#586 verified: expected failure on the baseline, pass on the branch.

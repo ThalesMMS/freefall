@@ -1,0 +1,11 @@
+VIEW 582 01   /   BEFORE THE PORT     b015caa Open Calculator in Portuguese Running the same test before the port, at the port and on main …
+Whole display 1920 1080 no excluded windows, menu bar on, no audio or mic
+  FAIL open "Calculadora"  via=none error=open_not_found  
+VIEW 582 01   /   BEFORE THE PORT     b015caa Open Calculator in Portuguese b015caa    1 failed in 2.20s / 49a36d7    1 passed in 2.08s     /     main    1 passed in 2.35s
+VIEW 582 02   /   MAIN     fa158a3 Repeat the same request b015caa    1 failed in 2.20s / 49a36d7    1 passed in 2.08s     /     main    1 passed in 2.35s
+VIEW 582 03   /   APPLICATION FOUND Calculator opened ok   open "Calculadora"  via=workspace  open=app / NSWorkspace    com.apple.calculator    PID 9053
+VIEW 582 04   /   SAME PROCESS Continue in Calculator Target      Calculator     /     PID 9053 / Input       5   8   2
+ok   press 5  via=pid-events  label=Edit field pid=9053 role=AXUnknown
+ok   press 8  via=pid-events  label=Edit field pid=9053 role=AXUnknown
+ok   press 2  via=pid-events  label=Edit field pid=9053 role=AXUnknown
+VIEW 582 05   /   VERIFIED The display reads 582 Target      Calculator     /     PID 9053 / Expected    582            /     Observed    582

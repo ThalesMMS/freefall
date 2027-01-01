@@ -1,0 +1,33 @@
+Confirmed no-decider behavior for Live, standard voice and continuations.
+........................................................................ [ 27%]
+........................................................................ [ 54%]
+........ssssssssss...................................................... [ 81%]
+.................................................                        [100%]
+255 passed, 10 skipped in 81.64s (0:01:21)
+
+mypy 2.4.1, same 585 Python 3.12.16 environment and pyproject, no incremental cache.
+Matched exact path, unchanged source line (ignoring indentation), full diagnostic and multiplicity, correcting line shifts.
+main fa158a33c32015ba89e0bc81e23e38678ca09824 Found 311 errors in 49 files (checked 151 source files)
+581 df3c183456685f14c3106f56aae309b3846198e4 Found 311 errors in 49 files (checked 151 source files)
+before 14cebb7538017f58214d815471ea6d6a82f8bf12 Found 312 errors in 49 files (checked 152 source files)
+after 79fe5dab222c1b90a19cfd2711cef1d208561576 Found 310 errors in 48 files (checked 152 source files)
+
+main -> 581 matched 311 (including 15 shifted), added 0, removed 0
+
+581 -> before matched 311 (including 9 shifted), added 1, removed 0
++ src/freefall/audio/voice.py:180: error: Item "None" of "Decider | None" has no attribute "decide"  [union-attr]
+   answers = await self.decider.decide(questions, text=text, state={"utterance_ended": True})
+
+before -> after matched 310 (including 0 shifted), added 0, removed 2
+- src/freefall/audio/voice.py:180: error: Item "None" of "Decider | None" has no attribute "decide"  [union-attr]
+   answers = await self.decider.decide(questions, text=text, state={"utterance_ended": True})
+- src/freefall/audio/voice.py:182: error: Item "None" of "Decider | None" has no attribute "decide"  [union-attr]
+   answers = await self.decider.decide(questions, text=text)
+
+581 -> after matched 310 (including 8 shifted), added 0, removed 1
+- src/freefall/audio/voice.py:171: error: Item "None" of "Decider | None" has no attribute "decide"  [union-attr]
+   answers = await self.decider.decide(questions, text=text)
+
+main -> after matched 310 (including 23 shifted), added 0, removed 1
+- src/freefall/audio/voice.py:171: error: Item "None" of "Decider | None" has no attribute "decide"  [union-attr]
+   answers = await self.decider.decide(questions, text=text)

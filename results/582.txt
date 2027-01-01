@@ -1,0 +1,41 @@
+Freefall #582 | offline Python regression | tests/test_background_recovery.py::test_drive_uses_the_display_name_reported_for_an_opened_app
+Test from upstream port | SHA-256 4015f61e80752e4ef3e9ebb5c69e5cd3ec14c680726fbc609f238d77ed74b353
+PYTHONPATH=src python -m pytest --tb=short --color=no -o addopts= -q tests/test_background_recovery.py::test_drive_uses_the_display_name_reported_for_an_opened_app
+
+BEFORE  b015caacb838178b6cb7855e0b2e413e052725a5
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_________ test_drive_uses_the_display_name_reported_for_an_opened_app __________
+tests/test_background_recovery.py:399: in test_drive_uses_the_display_name_reported_for_an_opened_app
+    asyncio.run(run())
+/opt/homebrew/Cellar/python@3.12/3.12.16/Frameworks/Python.framework/Versions/3.12/lib/python3.12/asyncio/runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+/opt/homebrew/Cellar/python@3.12/3.12.16/Frameworks/Python.framework/Versions/3.12/lib/python3.12/asyncio/runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/opt/homebrew/Cellar/python@3.12/3.12.16/Frameworks/Python.framework/Versions/3.12/lib/python3.12/asyncio/base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+tests/test_background_recovery.py:397: in run
+    await until(ws, "task.updated", state="done")
+tests/test_server.py:48: in until
+    assert event["type"] != "computer.commands", event
+E   AssertionError: {'type': 'computer.commands', 'id': 'evt_883cae5d19134e7ba7224015bf8e5b4a', 'session': 's_37520c9105744d3f88c1e052097c36f7', 'ts': 1.5334725829889067, ...}
+E   assert 'computer.commands' != 'computer.commands'
+=========================== short test summary info ============================
+FAILED tests/test_background_recovery.py::test_drive_uses_the_display_name_reported_for_an_opened_app
+1 failed in 2.20s
+pytest exit: 1
+
+AFTER  49a36d7b450b8f146618f6f240d7ba27dfef876b
+.                                                                        [100%]
+1 passed in 2.08s
+pytest exit: 0
+
+CURRENT  fa158a33c32015ba89e0bc81e23e38678ca09824
+.                                                                        [100%]
+1 passed in 2.35s
+pytest exit: 0
+
+#582 verified: expected failure on the baseline, pass on the upstream port and current main.

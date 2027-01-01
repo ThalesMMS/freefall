@@ -1,0 +1,25 @@
+Freefall #581 | offline Python regression | tests/test_custom_models.py::test_managed_speech_off_and_keyless_custom_speech
+Test from branch commit | SHA-256 58ffd58caa648e2e41b43e4364daba8a316b198b3e194a82ce5c97c95a7af37f
+PYTHONPATH=src python -m pytest --tb=short --color=no -o addopts= -q tests/test_custom_models.py::test_managed_speech_off_and_keyless_custom_speech
+
+BEFORE  fa158a33c32015ba89e0bc81e23e38678ca09824
+F                                                                        [100%]
+=================================== FAILURES ===================================
+______________ test_managed_speech_off_and_keyless_custom_speech _______________
+tests/test_custom_models.py:72: in test_managed_speech_off_and_keyless_custom_speech
+    assert cfg.stt == choice
+E   AssertionError: assert 'off' == 'remote-stt:voice'
+E     
+E     - remote-stt:voice
+E     + off
+=========================== short test summary info ============================
+FAILED tests/test_custom_models.py::test_managed_speech_off_and_keyless_custom_speech
+1 failed in 0.27s
+pytest exit: 1
+
+AFTER  df3c183456685f14c3106f56aae309b3846198e4
+.                                                                        [100%]
+1 passed in 0.24s
+pytest exit: 0
+
+#581 verified: expected failure on the baseline, pass on the branch.

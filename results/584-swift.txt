@@ -1,0 +1,9 @@
+✔ Test onlyOneMatchingAppCanReceiveARequest() passed after 0.016 seconds.
+✔ Test approvalIsBoundToOneCommand() passed after 0.001 seconds.
+✔ Test headlessAutoConfirmCannotQuit() passed after 0.001 seconds.
+✔ Test pendingQuitCannotReportSuccess() passed after 0.001 seconds.
+
+✔ Test run with 461 tests in 45 suites passed after 8.419 seconds.
+✔ Test run with 947 tests in 97 suites passed after 79.666 seconds.
+✔ Test run with 279 tests in 17 suites passed after 11.218 seconds.
+make ci-swift exit 0

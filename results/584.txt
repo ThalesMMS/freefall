@@ -1,0 +1,23 @@
+Freefall #584 | offline Python regression | tests/test_quit.py::test_quit_is_a_mac_client_action
+Test from branch commit | SHA-256 52b957ce1f9f9d81170b1b9e8dfab6be1d7241f56fbf4c1e66a9f52696e7e1c3
+PYTHONPATH=src python -m pytest --tb=short --color=no -o addopts= -q tests/test_quit.py::test_quit_is_a_mac_client_action
+
+BEFORE  fa158a33c32015ba89e0bc81e23e38678ca09824
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_______________________ test_quit_is_a_mac_client_action _______________________
+tests/test_quit.py:15: in test_quit_is_a_mac_client_action
+    assert isinstance(cmd, Command) and cmd.args["text"] == "Δ42 🎨"
+E   assert (False)
+E    +  where False = isinstance(None, Command)
+=========================== short test summary info ============================
+FAILED tests/test_quit.py::test_quit_is_a_mac_client_action - assert (False)
+1 failed in 0.79s
+pytest exit: 1
+
+AFTER  8607616f4bdc3a8f2b513e6beeb63eae00ea6564
+.                                                                        [100%]
+1 passed in 0.79s
+pytest exit: 0
+
+#584 verified: expected failure on the baseline, pass on the branch.

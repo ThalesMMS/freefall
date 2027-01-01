@@ -1,0 +1,9 @@
+{"event": "started", "speech": "simulated", "source": "macOS say / Samantha", "microphone": false, "audio_capture": false, "client": "freefall-client"}
+{"event": "input", "speech": "simulated", "case": "unaddressed", "voice": "Open the calculator app."}
+{"event": "ignored", "speech": "simulated", "case": "unaddressed"}
+{"event": "input", "speech": "simulated", "case": "incomplete", "voice": "Computer, open."}
+{"event": "ignored", "speech": "simulated", "case": "incomplete"}
+{"event": "input", "speech": "simulated", "case": "complete", "voice": "Computer, open the calculator app."}
+{"event": "command", "speech": "simulated", "line": "open \"calculator\"", "mode": "background"}
+{"event": "result", "speech": "simulated", "ok": true, "cmd_id": "c_000000000001", "client": "freefall-client"}
+{"event": "stopped", "speech": "simulated", "tasks": 1, "client": "freefall-client"}

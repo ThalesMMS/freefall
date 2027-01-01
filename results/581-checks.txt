@@ -1,0 +1,26 @@
+START 581 commit df3c183456685f14c3106f56aae309b3846198e4 Thu Dec 31 06:12:57 -03 2026
+All checks passed!
+792 files already formatted
+mypy (report only, not a gate yet): 311 error(s) in src/
+10 passed in 1.00s
+
+ci-swift-initial
+✔ Test run with 464 tests in 46 suites passed after 8.304 seconds.
+✘ Test aRowUnderTheClickIsSelectedAndNoEventIsPosted() failed after 0.014 seconds with 1 issue.
+✘ Test aRowThatRefusesSelectionGetsThePidEventsAsBefore() failed after 0.003 seconds with 1 issue.
+✘ Test run with 940 tests in 96 suites failed after 73.478 seconds with 2 issues.
+✔ Test run with 283 tests in 17 suites passed after 11.828 seconds.
+
+ci-swift
+✔ Test run with 464 tests in 46 suites passed after 7.000 seconds.
+✔ Test aRowThatRefusesSelectionGetsThePidEventsAsBefore() passed after 0.003 seconds.
+✔ Test run with 940 tests in 96 suites passed after 48.031 seconds.
+✔ Test run with 283 tests in 17 suites passed after 10.615 seconds.
+
+Rust timing tests (debug and release)
+test every_deny_pattern_stays_linear_on_adversarial_repeats ... ignored, timing: make ci-rust and test-gate-parity run it with --release
+test load_does_not_fail_a_linear_search ... ignored, timing: make ci-rust and test-gate-parity run it with --release
+test the_growth_check_still_catches_a_quadratic_search ... ignored, timing: make ci-rust and test-gate-parity run it with --release
+test load_does_not_fail_a_linear_search ... ok
+test the_growth_check_still_catches_a_quadratic_search ... ok
+test every_deny_pattern_stays_linear_on_adversarial_repeats ... ok

@@ -1,0 +1,45 @@
+fa158a33c32015ba89e0bc81e23e38678ca09824
+F                                                                        [100%]
+=================================== FAILURES ===================================
+______ test_check_speech_credentials_then_retry_without_contacting_vision ______
+tests/test_custom_connection_cli.py:32: in test_check_speech_credentials_then_retry_without_contacting_vision
+    assert status == 0, result.err
+E   AssertionError: usage: freefall [-h] [--version]
+E                     {run,doctor,models,replay,bench,serve,speech-model,mcp,update,notes}
+E                     ...
+E     freefall: error: argument cmd: invalid choice: 'test-connection' (choose from run, doctor, models, replay, bench, serve, speech-model, mcp, update, notes)
+E     
+E   assert 2 == 0
+=========================== short test summary info ============================
+FAILED tests/test_custom_connection_cli.py::test_check_speech_credentials_then_retry_without_contacting_vision
+1 failed in 0.25s
+
+
+pytest exit
+1
+5257824db80dc44bff79bb77fc9a93e247342c01
+F                                                                        [100%]
+=================================== FAILURES ===================================
+______ test_check_speech_credentials_then_retry_without_contacting_vision ______
+tests/test_custom_connection_cli.py:32: in test_check_speech_credentials_then_retry_without_contacting_vision
+    assert status == 0, result.err
+E   AssertionError: usage: freefall [-h] [--version]
+E                     {run,doctor,models,replay,bench,serve,speech-model,mcp,update,notes}
+E                     ...
+E     freefall: error: argument cmd: invalid choice: 'test-connection' (choose from run, doctor, models, replay, bench, serve, speech-model, mcp, update, notes)
+E     
+E   assert 2 == 0
+=========================== short test summary info ============================
+FAILED tests/test_custom_connection_cli.py::test_check_speech_credentials_then_retry_without_contacting_vision
+1 failed in 0.22s
+
+
+pytest exit
+1
+b5caa0b9f7109d252d7e46754ddd43feefd28d13
+.                                                                        [100%]
+1 passed in 0.26s
+
+
+pytest exit
+0

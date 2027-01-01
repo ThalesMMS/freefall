@@ -1,0 +1,42 @@
+b015caacb838178b6cb7855e0b2e413e052725a5
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_________ test_drive_uses_the_display_name_reported_for_an_opened_app __________
+tests/test_background_recovery.py:399: in test_drive_uses_the_display_name_reported_for_an_opened_app
+    asyncio.run(run())
+/opt/homebrew/Cellar/python@3.12/3.12.16/Frameworks/Python.framework/Versions/3.12/lib/python3.12/asyncio/runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+/opt/homebrew/Cellar/python@3.12/3.12.16/Frameworks/Python.framework/Versions/3.12/lib/python3.12/asyncio/runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/opt/homebrew/Cellar/python@3.12/3.12.16/Frameworks/Python.framework/Versions/3.12/lib/python3.12/asyncio/base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+tests/test_background_recovery.py:397: in run
+    await until(ws, "task.updated", state="done")
+tests/test_server.py:48: in until
+    assert event["type"] != "computer.commands", event
+E   AssertionError: {'type': 'computer.commands', 'id': 'evt_0e3d79f9c89d4cbab8204b9d36721279', 'session': 's_77364080f7554d1493963556b5e31b89', 'ts': 1.519406333041843, ...}
+E   assert 'computer.commands' != 'computer.commands'
+=========================== short test summary info ============================
+FAILED tests/test_background_recovery.py::test_drive_uses_the_display_name_reported_for_an_opened_app
+1 failed in 1.96s
+
+
+pytest exit
+1
+49a36d7b450b8f146618f6f240d7ba27dfef876b
+.                                                                        [100%]
+1 passed in 1.82s
+
+
+pytest exit
+0
+fa158a33c32015ba89e0bc81e23e38678ca09824
+.                                                                        [100%]
+1 passed in 2.08s
+
+
+pytest exit
+0

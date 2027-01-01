@@ -1,0 +1,8 @@
+✔ Test customPlannerOnlyReachesManagedChild() passed after 0.272 seconds.
+✔ Test childEnvironmentCarriesKeychainKeysAndStripsInheritedOnes() passed after 0.001 seconds.
+✔ Test keychainKeyReachesTheChildOnly() passed after 0.275 seconds.
+
+✔ Test run with 464 tests in 46 suites passed after 7.000 seconds.
+✔ Test run with 940 tests in 96 suites passed after 48.031 seconds.
+✔ Test run with 283 tests in 17 suites passed after 10.615 seconds.
+make ci-swift exit 0

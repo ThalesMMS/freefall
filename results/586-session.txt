@@ -1,0 +1,14 @@
+VIEW 586 01   /   MAIN     fa158a3 Which connection is failing? Running the same regression test on main and PR #586 …
+Whole display 1920 1080 no excluded windows, menu bar on, no audio or mic
+VIEW 586 01   /   MAIN     fa158a3 Which connection is failing? main      1 failed in 0.27s     /     test-connection is unavailable / PR #586   1 passed in 0.34s
+VIEW 586 02   /   PARENT BRANCH     #581  ·  df3c183 The voice request fails Reading the two saved model settings …
+VIEW 586 02   /   PARENT BRANCH     #581  ·  df3c183 The voice request fails Port 18924    /    STT HTTP 404    /    No transcript
+VIEW 586 03   /   PR #586     7776d74 Test vision first main      1 failed in 0.27s     /     test-connection is unavailable / PR #586   1 passed in 0.34s
+Cancelled check
+VIEW 586 04   /   DIAGNOSIS Now check speech Connected · 1 849 ms
+VIEW 586 05   /   RETRY Fix only the speech address Vision    Connected · 1 849 ms / Speech    HTTP 404 · Check endpoint or model
+edit STT endpoint http://127.0.0.1:18925/v1
+VIEW 586 06   /   CONNECTIONS VERIFIED Both services respond Vision    Connected · 1 849 ms / Speech    Connected · 26 ms
+VIEW 586 07   /   VOICE INPUT Ask the same question by voice Reading the two saved model settings …
+VIEW 586 07   /   VOICE INPUT Ask the same question by voice Whisper    /    What is the name of the speech model?
+VIEW 586 07   /   VOICE INPUT Ask the same question by voice Whisper    /    What is the name of the speech model? / Qwen3 VL   /    whisper-1    /    matches the saved speech model

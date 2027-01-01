@@ -1,0 +1,22 @@
+fa158a33c32015ba89e0bc81e23e38678ca09824
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_______________________ test_quit_is_a_mac_client_action _______________________
+tests/test_quit.py:15: in test_quit_is_a_mac_client_action
+    assert isinstance(cmd, Command) and cmd.args["text"] == "Δ42 🎨"
+E   assert (False)
+E    +  where False = isinstance(None, Command)
+=========================== short test summary info ============================
+FAILED tests/test_quit.py::test_quit_is_a_mac_client_action - assert (False)
+1 failed in 0.67s
+
+
+pytest exit
+1
+d6a04257e7687ea3219ca11c921d6993ecb93586
+.                                                                        [100%]
+1 passed in 0.54s
+
+
+pytest exit
+0

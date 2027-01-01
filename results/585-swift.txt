@@ -1,0 +1,8 @@
+✔ Test speechConsentIsExplicitAndBoundToOneServer() passed after 0.004 seconds.
+✔ Test listeningPanelDoesNotDependOnBuddyOrFocus() passed after 0.019 seconds.
+✔ Test emergencyStopIsLocalEvenWithoutBrainAcknowledgement() passed after 0.001 seconds.
+
+✔ Test run with 464 tests in 46 suites passed after 7.207 seconds.
+✔ Test run with 943 tests in 96 suites passed after 71.704 seconds.
+✔ Test run with 287 tests in 17 suites passed after 12.822 seconds.
+make ci-swift exit 0

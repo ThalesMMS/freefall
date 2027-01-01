@@ -1,0 +1,7 @@
+✔ Test cancelAfterLaunchStopsHelperAndDoesNotOverwriteRetry() passed after 0.037 seconds.
+✔ Test timeoutIncludesHelperStartupAndExit() passed after 1.005 seconds.
+
+✔ Test run with 464 tests in 46 suites passed after 6.990 seconds.
+✔ Test run with 940 tests in 96 suites passed after 47.694 seconds.
+✔ Test run with 288 tests in 18 suites passed after 11.894 seconds.
+make ci-swift exit 0

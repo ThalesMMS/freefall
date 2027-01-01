@@ -1,0 +1,36 @@
+Freefall #585 | offline Python regression | tests/test_custom_live_wire.py::test_confirmed_live_routes_only_an_addressed_complete_request
+Test from branch commit | SHA-256 69d7e898fc5291c0afbdb201107ba9b5f0bd3f7c63dd28047da1bf6020081909
+PYTHONPATH=src python -m pytest --tb=short --color=no -o addopts= -q tests/test_custom_live_wire.py::test_confirmed_live_routes_only_an_addressed_complete_request
+
+BEFORE  fa158a33c32015ba89e0bc81e23e38678ca09824
+F                                                                        [100%]
+=================================== FAILURES ===================================
+________ test_confirmed_live_routes_only_an_addressed_complete_request _________
+tests/test_custom_live_wire.py:45: in test_confirmed_live_routes_only_an_addressed_complete_request
+    asyncio.run(run())
+/opt/homebrew/Cellar/python@3.12/3.12.16/Frameworks/Python.framework/Versions/3.12/lib/python3.12/asyncio/runners.py:195: in run
+    return runner.run(main)
+           ^^^^^^^^^^^^^^^^
+/opt/homebrew/Cellar/python@3.12/3.12.16/Frameworks/Python.framework/Versions/3.12/lib/python3.12/asyncio/runners.py:118: in run
+    return self._loop.run_until_complete(task)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/opt/homebrew/Cellar/python@3.12/3.12.16/Frameworks/Python.framework/Versions/3.12/lib/python3.12/asyncio/base_events.py:691: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+tests/test_custom_live_wire.py:29: in run
+    assert live is not None, session.emit.await_args_list
+E   AssertionError: [call('live.state', on=False, provider='speech-planner', error="ValueError: unknown live provider 'speech-planner'; known: dashscope, fake, gemini, gemini-duplex, gemini-live, openai, openai-realtime, qwen, qwen-omni, realtime")]
+E   assert None is not None
+----------------------------- Captured stderr call -----------------------------
+Live startup failed (speech-planner): ValueError: unknown live provider 'speech-planner'; known: dashscope, fake, gemini, gemini-duplex, gemini-live, openai, openai-realtime, qwen, qwen-omni, realtime
+=========================== short test summary info ============================
+FAILED tests/test_custom_live_wire.py::test_confirmed_live_routes_only_an_addressed_complete_request
+1 failed in 0.53s
+pytest exit: 1
+
+AFTER  79fe5dab222c1b90a19cfd2711cef1d208561576
+.                                                                        [100%]
+1 passed in 0.43s
+pytest exit: 0
+
+#585 verified: expected failure on the baseline, pass on the branch.
