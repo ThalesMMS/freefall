@@ -1,7 +1,21 @@
+import Foundation
 import Testing
 @testable import FreefallCore
 
 @Suite struct SafetyTests {
+    @Test func sessionClockPlacesHostTimesOnItsOwnClock() throws {
+        // ScreenCaptureKit's displayTime is in host ticks; the brain compares
+        // it with a command's `at`, which is this clock.
+        let start = DispatchTime.now().uptimeNanoseconds
+        let clock = SessionClock(startNanos: start)
+        #expect(clock.at(uptimeNanos: start + 1_500_000_000) == 1.5)
+        #expect(clock.at(uptimeNanos: start - 1) == nil)
+        let before = clock.now()
+        let captured = try #require(clock.at(hostTicks: mach_absolute_time()))
+        let after = clock.now()
+        #expect(captured >= before - 0.001 && captured <= after + 0.001)
+    }
+
     @Test func escapeTwiceWithinOneSecond() {
         var k = KillSwitch()
         let first = k.onEscape(at: 1.0)
@@ -133,6 +147,39 @@ import Testing
         // unknown seq or none: keep
         #expect(!h.isStale(seq: 99, now: 9.0))
         #expect(!h.isStale(seq: nil, now: 9.0))
+    }
+
+    @Test func changesAlignedWithTheTargetKeepTheBoundingBoxGuard() {
+        for rects in [
+            [[620, 0, 40, 40], [620, 760, 40, 40]],  // column
+            [[0, 352, 40, 40], [1240, 448, 40, 40]],  // row, including radius boundary
+            [[0, 0, 40, 40], [1240, 760, 40, 40], [950, 400, 40, 40]],
+            [[0, 0, 20, 20], [1200]],  // malformed detail
+            [],  // incomplete detail for a nonempty change
+        ] {
+            var h = FrameHistory()
+            h.record(seq: 1, ts: 0, changedRect: nil)
+            h.record(seq: 2, ts: 1, changedRect: [0, 0, 1280, 800], changedRects: rects)
+            #expect(h.isStale(seq: 1, now: 2, point: (640, 400)))
+        }
+    }
+
+    @Test func farApartChangesStillMakeTheSpaceBetweenThemStale() {
+        // The box around every change decides; separate areas never loosen it.
+        var h = FrameHistory(staleMs: 1500)
+        h.record(seq: 1, ts: 0.0, changedRect: nil)
+        h.record(seq: 2, ts: 1.0, changedRect: [0, 0, 1280, 800], changedRects: [[0, 0, 40, 40], [1240, 760, 40, 40]])
+        #expect(h.isStale(seq: 1, now: 2.0, point: (640, 400)))
+        #expect(h.isStale(seq: 1, now: 2.0, point: (60, 60)))
+        #expect(h.isStale(seq: 1, now: 2.0, point: (1220, 740)))
+        #expect(h.isStale(seq: 1, now: 2.0))
+    }
+
+    @Test func withoutSeparateRectsTheBoundingBoxStillDecides() {
+        var h = FrameHistory(staleMs: 1500)
+        h.record(seq: 1, ts: 0.0, changedRect: nil)
+        h.record(seq: 2, ts: 1.0, changedRect: [0, 0, 1280, 800])
+        #expect(h.isStale(seq: 1, now: 2.0, point: (640, 400)))
     }
 
     @Test func heartbeatsNeverMakeACommandStale() {

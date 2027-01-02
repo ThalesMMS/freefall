@@ -1,5 +1,7 @@
 import asyncio
 
+import pytest
+
 from freefall.act.events import HeldState, plan_events, release_all
 from freefall.act.executor import Executor
 from freefall.act.interrupt import ESC_KEYCODE, UserInputMonitor
@@ -10,13 +12,20 @@ from freefall.clock import SessionClock
 from freefall.commands import parse_line
 from freefall.safety.killswitch import KillSwitch
 from freefall.types import DisplayGeometry, Frame
+from brain_host import as_brain_host
+
+
+@pytest.fixture(autouse=True)
+def _mac_brain(monkeypatch):
+    # The gates in this file name macOS: the brain reads key names like a Mac
+    # on every runner (tests/conftest.py).
+    as_brain_host(monkeypatch, "macos")
+
 
 RETINA = Mapping(shot_w=1280, shot_h=831, origin_x=0, origin_y=0, width_pt=1512, height_pt=982)
 
 
 def test_failed_chord_releases_only_posted_keys():
-    import pytest
-
     class Failing(DryRunBackend):
         def post(self, event):
             if event.key == "a":
@@ -57,7 +66,7 @@ def test_parse_combo_plus_and_safety():
     assert parse_combo("plus") == ["+"]
     assert parse_combo("cmd++") == ["cmd", "+"]
     assert parse_combo("cmd+plus") == ["cmd", "+"]
-    gate = SafetyGate(decider=None)
+    gate = SafetyGate(decider=None, platform="macos")
     assert asyncio.run(gate.check(parse_line("press cmd++"))).action == "allow"
     assert asyncio.run(gate.check(parse_line("press cmd+plus"))).action == "allow"
 
@@ -65,8 +74,6 @@ def test_parse_combo_plus_and_safety():
 def test_layout_shifted_and_option_punctuation():
     """Italian ISO layout stub: no real keyboard, nothing is posted."""
     from types import SimpleNamespace
-
-    import pytest
 
     from freefall.act.quartz import QuartzBackend
 
@@ -209,6 +216,81 @@ def test_parse_combo_aliases():
     assert parse_combo("cmd+nope") is None
 
 
+@pytest.mark.parametrize(("size", "stop_at"), [(7, 1), (45, 1), (45, 3)])
+def test_live_typing_honours_a_stop_even_during_the_last_chunk(size, stop_at):
+    ks = KillSwitch()
+
+    class StopDuringTyping(DryRunBackend):
+        chunks = 0
+
+        def post(self, event):
+            super().post(event)
+            if event.kind == "unicode":
+                self.chunks += 1
+                if self.chunks == stop_at:
+                    asyncio.get_running_loop().call_soon(ks.trigger, "stop")
+
+    backend = StopDuringTyping()
+    executor = Executor(backend, SessionClock(), ks, live=True)
+
+    async def go():
+        await executor.execute(parse_line("hold shift"), None)
+        return await executor.execute(parse_line('type "' + "x" * size + '"'), None)
+
+    result = asyncio.run(go())
+    assert result.error == "stopped by kill switch" and not result.injected
+    assert [e.kind for e in backend.posted] == ["key_down"] + ["unicode"] * stop_at + ["key_up"]
+    assert result.events == backend.posted[1:-1]
+    assert "".join(e.text for e in result.events) == "x" * min(size, 20 * stop_at)
+    assert backend.posted[-1].key == "shift" and not executor.held.keys
+
+
+def test_live_typing_ignores_earlier_input_and_its_own_tagged_events():
+    monitor = UserInputMonitor(KillSwitch())
+    monitor.handle("mouse_down", None, tagged=False)
+
+    class Tagged(DryRunBackend):
+        def post(self, event):
+            super().post(event)
+            monitor.handle("key_down", 0, tagged=True)
+
+    backend = Tagged()
+    executor = Executor(backend, SessionClock(), live=True)
+    executor.user_event_count = lambda: monitor.user_events
+    text = "a" * 20 + "b" * 20 + "last"
+    result = asyncio.run(executor.execute(parse_line(f'type "{text}"'), None))
+    assert result.error is None and result.injected
+    assert [e.text for e in backend.posted] == ["a" * 20, "b" * 20, "last"]
+
+
+def test_live_typing_stops_on_esc_twice_during_the_last_chunk():
+    # Esc x2 reaches the kill switch through the input monitor, as on a real
+    # keyboard. Fake input only: nothing is posted to the OS.
+    ks = KillSwitch()
+    monitor = UserInputMonitor(ks)
+
+    class EscTwice(DryRunBackend):
+        def post(self, event):
+            super().post(event)
+            if event.kind == "unicode":
+                monitor.handle("key_down", ESC_KEYCODE, tagged=False, now=10.0)
+                monitor.handle("key_down", ESC_KEYCODE, tagged=False, now=10.2)
+
+    backend = EscTwice()
+    executor = Executor(backend, SessionClock(), ks, live=True)
+    executor.user_event_count = lambda: monitor.user_events
+
+    async def go():
+        await executor.execute(parse_line("hold shift"), None)
+        return await executor.execute(parse_line('type "seven!!"'), None)
+
+    result = asyncio.run(go())
+    assert ks.reason == "Esc pressed twice"
+    assert result.error == "stopped by kill switch" and not result.injected
+    assert [e.kind for e in backend.posted] == ["key_down", "unicode", "key_up"]
+    assert backend.posted[-1].key == "shift" and not executor.held.keys
+
+
 def test_executor_dry_run_records_and_honours_killswitch():
     async def go():
         ks = KillSwitch()
@@ -230,7 +312,9 @@ def test_input_monitor_logic():
     ks = KillSwitch()
     seen = []
     killed = []
-    mon = UserInputMonitor(ks, on_user_input=seen.append, on_kill=lambda: killed.append(1))
+    mon = UserInputMonitor(
+        ks, on_user_input=lambda kind, keycode, at: seen.append(kind), on_kill=lambda: killed.append(1)
+    )
     mon.handle("mouse_move", None, tagged=True, now=0.0)  # our own event: ignored
     assert seen == []
     mon.handle("mouse_down", None, tagged=False, now=0.1)
@@ -241,3 +325,138 @@ def test_input_monitor_logic():
     assert not ks.stopped
     mon.handle("key_down", ESC_KEYCODE, tagged=False, now=3.2)
     assert ks.stopped and killed == [1]
+
+
+def test_release_all_keeps_failed_keys_and_continues_releasing_others():
+    class FailCmdUp(DryRunBackend):
+        fail_cmd = True
+
+        def post(self, event):
+            if self.fail_cmd and event.kind == "key_up" and event.key == "cmd":
+                raise OSError("SendInput blocked")
+            super().post(event)
+
+    backend = FailCmdUp()
+    ex = Executor(backend, SessionClock(), live=True)
+
+    async def go():
+        await ex.execute(parse_line("hold shift"), None)
+        await ex.execute(parse_line("hold cmd"), None)
+        first = ex.release_all()
+        first_errors = list(ex.release_errors)
+        first_held = list(ex.held.keys)
+        backend.fail_cmd = False
+        second = ex.release_all()
+        return first, first_errors, first_held, second
+
+    first, first_errors, first_held, second = asyncio.run(go())
+    assert [(e.kind, e.key) for e in first] == [("key_up", "shift")]
+    assert len(first_errors) == 1 and "SendInput blocked" in first_errors[0]
+    assert first_held == ["cmd"]
+    assert [(e.kind, e.key) for e in second] == [("key_up", "cmd")]
+    assert ex.release_errors == [] and ex.held.keys == []
+
+
+def test_release_all_keeps_failed_mouse_button_and_retries():
+    frame = Frame(b"", 1280, 831, 0.0, display=DisplayGeometry(1, 0, 0, 1512, 982))
+
+    class FailMouseUp(DryRunBackend):
+        fail_up = True
+
+        def post(self, event):
+            if self.fail_up and event.kind == "mouse_up":
+                raise OSError("blocked")
+            super().post(event)
+
+    backend = FailMouseUp()
+    ex = Executor(backend, SessionClock(), live=True)
+
+    async def go():
+        for line in ("move 10 72", "hold mouse", "move 70 74"):
+            await ex.execute(parse_line(line, width=frame.width, height=frame.height), frame)
+        first = ex.release_all()
+        first_errors = list(ex.release_errors)
+        button_after_fail = ex.held.button
+        pressed_after_fail = ex.pressed_at
+        backend.fail_up = False
+        second = ex.release_all()
+        return first, first_errors, button_after_fail, pressed_after_fail, second
+
+    first, first_errors, button_after_fail, pressed_after_fail, second = asyncio.run(go())
+    assert [e.kind for e in first] == ["mouse_drag"]
+    assert len(first_errors) == 1 and "blocked" in first_errors[0]
+    assert button_after_fail == "left" and pressed_after_fail is not None
+    assert [e.kind for e in second] == ["mouse_drag", "mouse_up"]
+    assert ex.held.button is None and ex.pressed_at is None and ex.release_errors == []
+
+
+def test_release_all_mouse_drag_failure_still_releases_button():
+    frame = Frame(b"", 1280, 831, 0.0, display=DisplayGeometry(1, 0, 0, 1512, 982))
+
+    class FailMouseDrag(DryRunBackend):
+        fail_drag = False
+
+        def post(self, event):
+            if self.fail_drag and event.kind == "mouse_drag":
+                raise OSError("drag blocked")
+            super().post(event)
+
+    backend = FailMouseDrag()
+    ex = Executor(backend, SessionClock(), live=True)
+
+    async def go():
+        await ex.execute(parse_line("move 10 72", width=frame.width, height=frame.height), frame)
+        await ex.execute(parse_line("hold mouse", width=frame.width, height=frame.height), frame)
+        await ex.execute(parse_line("move 70 74", width=frame.width, height=frame.height), frame)
+        moved_to = ex.pointer
+        backend.fail_drag = True
+        released = ex.release_all()
+        return moved_to, released
+
+    moved_to, released = asyncio.run(go())
+    assert [e.kind for e in released] == ["mouse_up"]
+    assert len(ex.release_errors) == 1 and "drag blocked" in ex.release_errors[0]
+    assert ex.held.button is None and ex.pressed_at is None
+    assert ex.pointer == moved_to
+
+
+def test_execute_failure_with_failed_release_keeps_original_error_and_held_state():
+    class FailBoth(DryRunBackend):
+        def post(self, event):
+            if event.key == "a":
+                raise RuntimeError("primary failure")
+            if event.kind == "key_up" and event.key == "cmd":
+                raise OSError("cleanup failure")
+            super().post(event)
+
+    backend = FailBoth()
+    ex = Executor(backend, SessionClock(), live=True)
+    with pytest.raises(RuntimeError, match="primary failure"):
+        asyncio.run(ex.execute(parse_line("press cmd+a"), None))
+    assert ex.held.keys == ["cmd"]
+    assert len(ex.release_errors) == 1 and "cleanup failure" in ex.release_errors[0]
+
+
+def test_release_all_failed_post_keeps_key_held_and_is_not_reported():
+    """Public #1796: a key_up that fails to post is still held and is not
+    returned as released."""
+
+    class FailShiftUp(DryRunBackend):
+        def post(self, event):
+            if event.kind == "key_up" and event.key == "shift":
+                raise OSError("blocked")
+            super().post(event)
+
+    ex = Executor(FailShiftUp(), SessionClock(), live=True)
+    asyncio.run(ex.execute(parse_line("hold shift"), None))
+    released = ex.release_all()
+    assert [(e.kind, e.key) for e in released] == []
+    assert ex.held.keys == ["shift"]
+
+
+def test_release_all_forgets_key_names_it_cannot_release():
+    ex = Executor(DryRunBackend(), SessionClock(), live=True)
+    ex.held.keys = ["not-a-key", "shift"]
+    released = ex.release_all()
+    assert [(e.kind, e.key) for e in released] == [("key_up", "shift")]
+    assert ex.held.keys == [] and ex.release_errors == []

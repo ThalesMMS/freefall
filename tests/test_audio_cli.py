@@ -2,6 +2,7 @@ import array
 import asyncio
 import json
 import math
+import os
 
 import pytest
 
@@ -79,6 +80,43 @@ def test_wav_roundtrip_and_resample(tmp_path):
     pcm, rate = read_wav(path)
     assert rate == RATE and len(pcm) == len(tone(0.2))
     assert abs(len(resample(pcm, RATE, 24000)) / 2 - 0.2 * 24000) <= 2
+
+
+@pytest.fixture
+def voice_home(tmp_path, monkeypatch):
+    home = tmp_path / "Test 名"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "~").mkdir()
+    write_wav(tmp_path / "~" / "request.wav", silence(0.01), RATE)
+    return home
+
+
+async def play_voice_file(argument):
+    args = build_parser().parse_args(["run", "--voice-file", argument])
+    return [chunk async for chunk in wav_chunks(args.voice_file, realtime=False)]
+
+
+@pytest.mark.parametrize(
+    ("argument", "expected"),
+    [
+        (os.path.join("~", "voice sample.wav"), tone),
+        ("~/request.wav", tone),
+        ("./~/request.wav", silence),
+    ],
+)
+def test_voice_file_home_paths(voice_home, argument, expected):
+    write_wav(voice_home / "voice sample.wav", tone(0.01), RATE)
+    write_wav(voice_home / "request.wav", tone(0.01), RATE)
+    assert asyncio.run(play_voice_file(argument)) == [(expected(0.01), RATE)]
+
+
+def test_missing_home_recording_reports_the_argument_even_with_a_local_copy(voice_home):
+    with pytest.raises(FileNotFoundError) as error:
+        asyncio.run(play_voice_file("~/request.wav"))
+    assert error.value.filename == "~/request.wav"
 
 
 def test_voice_pipeline_acts_before_utterance_ends(tmp_path):
@@ -241,7 +279,8 @@ def test_openai_transcription_language(monkeypatch, tmp_path, setting, expected)
     asyncio.run(run())
 
 
-def test_gemini_stt_mocked(monkeypatch):
+@pytest.mark.parametrize("leading_parts", [None, [], [{"text": "private", "thought": True}], [{"text": "  "}]])
+def test_gemini_stt_mocked(monkeypatch, leading_parts):
     from unittest.mock import patch
 
     import httpx
@@ -257,7 +296,14 @@ def test_gemini_stt_mocked(monkeypatch):
         seen["key"] = req.headers.get("x-goog-api-key")
         body = json.loads(req.content)
         seen["mime"] = body["contents"][0]["parts"][0]["inline_data"]["mime_type"]
-        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "open settings"}]}}]})
+        parts = [{"text": "private", "thought": True}, {"text": "open "}, {"text": "settings"}]
+        candidates = [
+            {"content": {"parts": parts}},
+            {"content": {"parts": [{"text": "open preferences"}]}},
+        ]
+        if leading_parts is not None:
+            candidates.insert(0, {"content": {"parts": leading_parts}})
+        return httpx.Response(200, json={"candidates": candidates})
 
     mock_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     try:
@@ -353,6 +399,41 @@ def test_deepseek_stt_mocked(monkeypatch):
     assert str(seen[0].url) == "https://api.deepseek.com/v1/tools/asr"
     assert seen[0].headers["authorization"] == "Bearer test-key"
     assert b'name="file"' in seen[0].content and b"RIFF" in seen[0].content
+
+
+@pytest.mark.parametrize(
+    ("base", "expected"),
+    [
+        ("https://api.deepseek.com", "https://api.deepseek.com/v1/tools/asr"),
+        ("https://api.deepseek.com/v1", "https://api.deepseek.com/v1/tools/asr"),
+        ("https://api.deepseek.com/v1/", "https://api.deepseek.com/v1/tools/asr"),
+        ("https://gateway.example/deepseek/v1", "https://gateway.example/deepseek/v1/tools/asr"),
+    ],
+)
+def test_deepseek_stt_uses_the_version_segment_once(monkeypatch, base, expected):
+    from unittest.mock import patch
+
+    import httpx
+
+    from freefall.audio import stt as stt_mod
+    from freefall.config import Config
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    monkeypatch.setenv("FREEFALL_DEEPSEEK_BASE_URL", base)
+    seen = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        return httpx.Response(200, json={"text": "ok"})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            with patch.object(stt_mod, "client", return_value=c):
+                rec = stt_mod.make_stt("deepseek:asr", Config())
+                return await rec.transcribe(tone(0.1), RATE)
+
+    assert asyncio.run(run()) == "ok"
+    assert [str(req.url) for req in seen] == [expected]
 
 
 def test_deepseek_stt_refuses_audio_over_its_cap_before_sending(monkeypatch):

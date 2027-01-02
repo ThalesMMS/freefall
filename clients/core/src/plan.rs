@@ -15,6 +15,21 @@ pub struct Mapping {
 }
 
 impl Mapping {
+    /// Convert a clipped capture window as in macOS `maskRects`, rounding
+    /// origins down and sizes up within the frame.
+    pub(crate) fn mask_rect(&self, [x, y, w, h]: [f64; 4]) -> [u32; 4] {
+        let [left, top, width, height] = self.region;
+        let [fw, fh] = self.frame;
+        let sx = f64::from(fw) / width;
+        let sy = f64::from(fh) / height;
+        let px = ((x - left) * sx).floor() as u32;
+        let py = ((y - top) * sy).floor() as u32;
+        // plan_capture builds the region around the clipped windows in plan.keep, so px <= fw and py <= fh.
+        let pw = ((w * sx).ceil() as u32).min(fw - px);
+        let ph = ((h * sy).ceil() as u32).min(fh - py);
+        [px, py, pw, ph]
+    }
+
     pub fn to_global(&self, px: i64, py: i64) -> Result<(f64, f64), String> {
         let [w, h] = self.frame;
         if px < 0 || py < 0 || px >= w as i64 || py >= h as i64 {
@@ -41,6 +56,9 @@ pub enum PlannedEvent {
     MouseUp {
         button: Button,
     },
+    /// Wheel lines, positive up and left (CGEvent's sign, as the macOS
+    /// client and the Python planner): `plan` turns the protocol's screenshot
+    /// pixels (DY > 0 down, DX > 0 right) into these with [`scroll_lines`].
     Scroll {
         dx: i64,
         dy: i64,
@@ -177,6 +195,41 @@ impl Held {
     }
 }
 
+/// Screenshot pixels per scroll line: the macOS client's
+/// `EventPlan.scrollPxPerLine` and the Python planner's `SCROLL_PX_PER_LINE`.
+pub const SCROLL_PX_PER_LINE: i64 = 40;
+/// Lines per wheel notch (detent): the brain's `NOTCH_PX` of 120 px is three
+/// lines of 40 px, and Windows and the X11 toolkits scroll three lines a notch.
+pub const LINES_PER_NOTCH: i64 = 3;
+
+/// Wheel lines for a scroll of `pixels` screenshot pixels, the planners' rule:
+/// `-round(pixels / 40)` with Python's half-to-even rounding, and one line the
+/// right way for any small non-zero distance. Positive lines move up or left.
+pub fn scroll_lines(pixels: i64) -> i64 {
+    let lines = (pixels as f64 / SCROLL_PX_PER_LINE as f64).round_ties_even() as i64;
+    if lines == 0 { -pixels.signum() } else { -lines }
+}
+
+/// True when a line translates screenshot pixels through a frame mapping.
+/// Keyboard-only and wait lines never read frame coordinates.
+pub fn needs_mapping(line: &Line) -> bool {
+    matches!(
+        line,
+        Line::Move { .. } | Line::Click { .. } | Line::Double { .. } | Line::Drag { .. } | Line::Scroll { .. }
+    )
+}
+
+/// Plan a coordinate-free line without requiring a retained screenshot frame.
+pub fn plan_unmapped(line: &Line) -> Result<Vec<PlannedEvent>, String> {
+    if needs_mapping(line) {
+        return Err("no_frame_mapping".into());
+    }
+    const UNUSED: Mapping = Mapping {
+        region: [0.0, 0.0, 1.0, 1.0],
+        frame: [1, 1],
+    };
+    plan(line, &UNUSED)
+}
 /// Events for a pixel line. Element lines go through accessibility instead.
 pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
     use PlannedEvent::*;
@@ -192,7 +245,13 @@ pub fn plan(line: &Line, map: &Mapping) -> Result<Vec<PlannedEvent>, String> {
             at(*x2, *y2)?,
             MouseUp { button: Button::Left },
         ],
-        Line::Scroll { x, y, dx, dy } => vec![at(*x, *y)?, Scroll { dx: *dx, dy: *dy }],
+        Line::Scroll { x, y, dx, dy } => vec![
+            at(*x, *y)?,
+            Scroll {
+                dx: scroll_lines(*dx),
+                dy: scroll_lines(*dy),
+            },
+        ],
         Line::Type { text } => vec![Unicode { text: text.clone() }],
         Line::Press { keys } => keys
             .iter()
@@ -227,6 +286,34 @@ mod tests {
         region: [100.0, 50.0, 640.0, 400.0],
         frame: [1280, 800],
     };
+    #[test]
+    fn coordinate_free_lines_can_be_planned_without_a_frame() {
+        for line in [
+            r#"type "hello""#,
+            "press win",
+            "hold control",
+            "release control",
+            "wait 10",
+        ] {
+            let parsed = parse(line).unwrap();
+            assert!(!needs_mapping(&parsed), "{line}");
+            assert!(plan_unmapped(&parsed).is_ok(), "{line}");
+        }
+        for line in ["move 1 2", "click 1 2", "double 1 2", "scroll 1 2 0 10"] {
+            let parsed = parse(line).unwrap();
+            assert!(needs_mapping(&parsed), "{line}");
+            assert_eq!(plan_unmapped(&parsed).unwrap_err(), "no_frame_mapping");
+        }
+    }
+
+    #[test]
+    fn downscaled_mask_keeps_thin_windows_on_a_display_left_of_the_origin() {
+        let map = Mapping {
+            region: [-3840.0, 0.0, 3840.0, 2160.0],
+            frame: [1280, 720],
+        };
+        assert_eq!(map.mask_rect([-1.0, 8.0, 1.0, 200.0]), [1279, 2, 1, 67]);
+    }
 
     #[test]
     fn maps_frame_pixels_into_the_region() {
@@ -256,6 +343,35 @@ mod tests {
         assert_eq!(h.release_events(), [PlannedEvent::MouseUp { button: Button::Left }]);
         h.apply(&PlannedEvent::MouseUp { button: Button::Left });
         assert!(h.let_go_events().is_empty());
+    }
+
+    #[test]
+    fn scroll_pixels_become_signed_lines_like_the_other_planners() {
+        // Public #322: the protocol's DX/DY are screenshot pixels (DY > 0
+        // down), and every client wants wheel lines, positive up and left.
+        for (dx, dy, lines_x, lines_y) in [
+            (0, 360, 0, -9), // "scroll down": three notches of 120 px
+            (120, -5, -3, 1),
+            (-1, 0, 1, 0),
+            (59, -60, -1, 2),
+            (100, -100, -2, 2), // half lines round to even, as in the Python planner
+        ] {
+            let line = Line::Scroll { x: 0, y: 0, dx, dy };
+            assert_eq!(
+                plan(&line, &MAP).unwrap(),
+                [
+                    PlannedEvent::MouseMove { x: 100.25, y: 50.25 },
+                    PlannedEvent::Scroll {
+                        dx: lines_x,
+                        dy: lines_y
+                    },
+                ]
+            );
+        }
+        // The frame scale does not change the distance: lines, not pixels.
+        assert_eq!(scroll_lines(0), 0);
+        assert!(scroll_lines(i64::MIN) > 0);
+        assert!(scroll_lines(i64::MAX) < 0);
     }
 
     #[test]
@@ -315,5 +431,24 @@ mod tests {
         assert_eq!(h.keys(), ["shift"]);
         h.clear();
         assert!(h.is_empty() && h.release_events().is_empty());
+    }
+
+    /// `client.state` reports held keys to the brain, whose gate reads them
+    /// by its own key names (control, option, cmd): a key held under another
+    /// spelling is reported under that name, and released under any spelling.
+    #[test]
+    fn held_keys_carry_the_names_the_brain_reads() {
+        let mut h = Held::default();
+        let run = |h: &mut Held, lines: &[&str]| {
+            for line in lines {
+                for e in plan(&parse(line).unwrap(), &MAP).unwrap() {
+                    h.apply(&e);
+                }
+            }
+        };
+        run(&mut h, &["hold ctrl", "hold alt", "hold win"]);
+        assert_eq!(h.names(), ["control", "option", "cmd"]);
+        run(&mut h, &["release control", "release opt", "release command"]);
+        assert!(h.is_empty(), "still held: {:?}", h.names());
     }
 }

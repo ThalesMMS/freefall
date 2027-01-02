@@ -1,4 +1,4 @@
-"""Gemini Live backend for the always-on session (default: gemini-4-live).
+"""Gemini Live backend for the always-on session (default: gemini-live-1).
 
 Audio and video go in through `realtimeInput`, function calls come back as
 `toolCall` and are answered with `toolResponse`. Built on
@@ -18,6 +18,8 @@ from ..providers.gemini_live import (
     LiveSessionConfig,
     ProviderError,
 )
+from ..providers.gemini import stream_error_text
+from ..redact import redact
 from ..types import Frame, ToolSpec
 from .base import LiveEvent, Usage, resample_pcm16
 
@@ -50,6 +52,9 @@ def usage_from(meta: dict[str, Any]) -> Usage:
 
 class GeminiLiveBackend:
     max_fps = 1.0
+    # Gemini Live accepts at most 1 frame per second (docs/providers-gemini.md);
+    # faster frames are dropped by the session, so no faster burst after an act.
+    burst_fps = 1.0
     audio_rate = 16_000  # native rate; the API also resamples other rates
     prefers_crops = False  # frames are a video stream: keep them whole
 
@@ -80,6 +85,7 @@ class GeminiLiveBackend:
         )
         self.session: GeminiLiveSession | None = None
         self.frames_sent = 0
+        self._paused = False
 
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
         self.session = GeminiLiveSession(
@@ -103,11 +109,30 @@ class GeminiLiveBackend:
             return 0.0
         return s._clock() - s.last_send_at
 
+    @property
+    def paused(self) -> bool:
+        return self._paused
+
+    async def set_paused(self, paused: bool) -> None:
+        """Pause or resume media egress; flush server VAD with audioStreamEnd on pause."""
+        want = bool(paused)
+        was = self._paused
+        self._paused = want
+        if want and not was and self.session is not None:
+            try:
+                await self.session.send_audio_end()
+            except Exception:
+                pass
+
     async def send_audio(self, pcm: bytes, rate: int) -> None:
+        if self._paused:
+            return
         chunk = resample_pcm16(pcm, rate, self.audio_rate)
         await self.session.send_audio(chunk, sample_rate=self.audio_rate)
 
     async def send_frame(self, frame: Frame, note: str = "") -> bool:
+        if self._paused:
+            return False
         ok = await self.session.send_frame(frame, wait=False)
         if ok:
             self.frames_sent += 1
@@ -121,6 +146,17 @@ class GeminiLiveBackend:
 
     async def events(self) -> AsyncIterator[LiveEvent]:
         s = self.session
+        # Gemini sends the user's words in pieces, and `finished` marks the last
+        # piece, not the whole utterance. LiveEvent's final transcript is the
+        # whole utterance (as OpenAI Realtime sends it), so the pieces are kept
+        # here until the last one arrives (#1807). Only `finished` and
+        # ACTIVITY_START end them, never turnComplete: input transcription has
+        # no guaranteed ordering with the other server messages, so talking
+        # over the model, the first words can come before the turnComplete
+        # of the turn they interrupt. The final also carries the last piece
+        # with words in it (args["last"]): LiveAgent checks it for a spoken
+        # stop too, so "wait, stop" still stops as its last piece did before.
+        heard = last = ""
         while True:
             try:
                 msg = await s.recv_message()
@@ -130,7 +166,7 @@ class GeminiLiveBackend:
                 return
             if "error" in msg:
                 err = msg["error"]
-                yield LiveEvent("error", text=str(err.get("status") or err.get("code") or "error"))
+                yield LiveEvent("error", text=redact(stream_error_text(err), (self._key,)))
                 continue
             call = msg.get("toolCall")
             if isinstance(call, dict):
@@ -145,13 +181,28 @@ class GeminiLiveBackend:
                     yield LiveEvent("tool_cancel", args={"ids": ids})
             va = msg.get("voiceActivity")
             if isinstance(va, dict):
+                if va.get("type") == "ACTIVITY_START":
+                    heard = last = ""
                 yield LiveEvent("activity", active=va.get("type") == "ACTIVITY_START")
             sc = msg.get("serverContent")
             if isinstance(sc, dict):
                 tx = sc.get("inputTranscription")
-                if isinstance(tx, dict) and tx.get("text"):
-                    yield LiveEvent("transcript_in", text=tx["text"], final=bool(tx.get("finished")))
-                if sc.get("interrupted"):
+                if isinstance(tx, dict):
+                    piece = tx.get("text") or ""
+                    heard += piece
+                    last = piece if piece.strip() else last
+                    if tx.get("finished"):
+                        if heard:
+                            yield LiveEvent("transcript_in", text=heard, final=True, args={"last": last})
+                        heard = last = ""
+                    elif piece:
+                        yield LiveEvent("transcript_in", text=piece)
+                # Text riding on the interrupted message is the tail of the
+                # reply just cut off. LiveAgent clears its reply on
+                # "interrupted", so yielding that tail after it would open the
+                # next reply with it. Display only: audio is left as it was.
+                interrupted = bool(sc.get("interrupted"))
+                if interrupted:
                     yield LiveEvent("interrupted")
                 turn = sc.get("modelTurn")
                 if isinstance(turn, dict):
@@ -161,10 +212,10 @@ class GeminiLiveBackend:
                         inline = part.get("inlineData")
                         if isinstance(inline, dict) and inline.get("data"):
                             yield LiveEvent("audio_out", audio=base64.b64decode(inline["data"]))
-                        if part.get("text"):
+                        if part.get("text") and not interrupted:
                             yield LiveEvent("transcript_out", text=part["text"])
                 out = sc.get("outputTranscription")
-                if isinstance(out, dict) and out.get("text"):
+                if isinstance(out, dict) and out.get("text") and not interrupted:
                     yield LiveEvent("transcript_out", text=out["text"])
                 if sc.get("turnComplete") and sc.get("interactionStatus") != "IN_PROGRESS":
                     yield LiveEvent("turn_complete")
@@ -179,7 +230,7 @@ class GeminiLiveBackend:
 
 def create(model: str, config, **kw) -> GeminiLiveBackend:
     return GeminiLiveBackend(
-        model or "gemini-4-live",
+        model or "gemini-live-1",
         api_key=config.api_key("gemini"),
         base_url=config.base_url("gemini") or DEFAULT_BASE_URL,
         **kw,

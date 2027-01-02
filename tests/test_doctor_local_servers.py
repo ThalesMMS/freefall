@@ -46,3 +46,54 @@ def test_local_servers_loopback_does_not_hit_proxy(monkeypatch):
     )
     assert seen_trust_env == [False, True]
     assert all(not msg.startswith("reachable") for msg in status.values())
+
+
+def test_local_servers_sends_bearer_auth_when_ollama_api_key_is_set(monkeypatch):
+    # public #1276, #1283: Ollama's key goes to Ollama's address only.
+    token = "-".join(["synthetic", "ollama", "doctor"])
+    monkeypatch.delenv("OLLAMA_API_KEY", raising=False)
+    seen_headers: dict[int, str | None] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        port = request.url.port
+        seen_headers[port] = request.headers.get("authorization")
+        if port == 11434:
+            if request.headers.get("authorization") != f"Bearer {token}":
+                return httpx.Response(401, json={"error": "API key required"})
+            return httpx.Response(200, json={"object": "list", "data": [{"id": "qwen"}]})
+        return httpx.Response(503, text="down")
+
+    cfg = Config()
+    status_no_key = dict(asyncio.run(_local_servers(cfg, transport=httpx.MockTransport(handler))))
+    assert seen_headers[11434] is None
+    assert status_no_key["ollama"] == f"HTTP 401 ({cfg.base_url('ollama')})"
+
+    monkeypatch.setenv("OLLAMA_API_KEY", token)
+    seen_headers.clear()
+    status_with_key = dict(asyncio.run(_local_servers(cfg, transport=httpx.MockTransport(handler))))
+    assert seen_headers[11434] == f"Bearer {token}"
+    assert seen_headers[1234] is None and seen_headers[8000] is None
+    assert status_with_key["ollama"] == f"reachable at {cfg.base_url('ollama')} (1 models)"
+
+
+def test_local_servers_give_a_slow_loopback_list_time_but_keep_closed_ports_and_remotes_fast(monkeypatch):
+    # public #1838: Ollama with ~200 models sends /v1/models in over 2 s.
+    for vendor in ("ollama", "lmstudio", "vllm"):
+        monkeypatch.delenv(f"FREEFALL_{vendor.upper()}_BASE_URL", raising=False)
+    seen: dict[str, dict] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen[f"{request.url.host}:{request.url.port}"] = request.extensions["timeout"]
+        return httpx.Response(200, json={"object": "list", "data": []})
+
+    cfg = Config()
+    cfg.base_urls["vllm"] = "https://gpu-box.example:8000/v1"
+    asyncio.run(_local_servers(cfg, transport=httpx.MockTransport(handler)))
+    remote = "gpu-box.example:8000"
+    loopback = {host: t for host, t in seen.items() if host != remote}
+    assert len(loopback) == 2 and remote in seen  # ollama and lmstudio on this Mac, vllm remote
+    for timeout in loopback.values():
+        assert timeout["connect"] == 0.5  # a closed local port still fails fast
+        assert timeout["read"] == 5.0
+    # The remote address is probed as before (public #1283) and keeps 0.5 s.
+    assert seen[remote] == {"connect": 0.5, "read": 0.5, "write": 0.5, "pool": 0.5}
